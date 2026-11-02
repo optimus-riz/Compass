@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Compass.Api</RootNamespace>
+    <AssemblyName>Compass.Api</AssemblyName>
+    <Version>0.1.0</Version>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!--
+      OpenAPI document at /openapi/v1.json. Needs the Swashbuckle.AspNetCore.SwaggerGen and
+      Swashbuckle.AspNetCore.Swagger NuGet packages.
+      Build with -p:CompassOpenApi=false to leave them out.
+    -->
+    <CompassOpenApi Condition="'$(CompassOpenApi)' == ''">true</CompassOpenApi>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(CompassOpenApi)' == 'true'">
+    <DefineConstants>$(DefineConstants);COMPASS_OPENAPI</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Compass.SelfTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- X509CertificateLoader is built in from .NET 9; this package provides it on .NET 8. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="9.0.*" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(CompassOpenApi)' == 'true'">
+    <PackageReference Include="Swashbuckle.AspNetCore.Swagger" Version="6.9.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore.SwaggerGen" Version="6.9.0" />
+  </ItemGroup>
+
+</Project>

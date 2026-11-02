@@ -1,0 +1,269 @@
+# Compass
+
+A REST API (C#/.NET 8) for sending and receiving e-invoices over the **DBNAlliance** network
+([published documents](https://github.com/dbnalliance/published-documents)).
+
+- **Send:** POST a simple JSON invoice. Compass checks it, computes the totals and turns it into a
+  DBNAlliance Core Invoice (UBL 2.3). It wraps the invoice in an XHE envelope, finds the receiver on
+  the network (SML → SMP) and delivers it over AS4.
+- **Receive:** documents from the network arrive at Compass's network webhook. Compass works out
+  which of your customers each document is for and converts invoices back to the same JSON. It then
+  pushes them to that customer's own webhook, with a signature. A pull inbox is also available.
+
+---
+
+## 1. How DBNAlliance works (and what it needs from you)
+
+DBNAlliance uses a **four-corner model**:
+
+```mermaid
+flowchart LR
+  C1["Corner 1<br/>Seller (your customer)"] -->|"JSON → POST /api/v1/invoices"| C2
+  subgraph YOU["Your Access Point"]
+    C2["Compass + AS4 gateway<br/>(Corner 2 when sending,<br/>Corner 3 when receiving)"]
+  end
+  C2 -->|"AS4 (signed + encrypted)<br/>XHE envelope + UBL invoice"| C3["Corner 3<br/>Receiver's Access Point"]
+  C3 --> C4["Corner 4<br/>Buyer"]
+  C2 -. "1. DNS NAPTR lookup" .-> SML[("SML<br/>sml.dbnalliance.net")]
+  C2 -. "2. signed endpoint + cert" .-> SMP[("Receiver's SMP")]
+```
+
+You asked whether DBNAlliance needs customer IDs. It does. These are the identifiers involved, and
+how Compass handles each one:
+
+| Requirement (spec) | What it means for you | Where it lives in Compass |
+|---|---|---|
+| **Participant Identifier** (Policy for Using Identifiers) | Every company that sends or receives has an identifier of the form `{scheme}::{value}`, for example `US:EIN::123456789`, `DUNS::028916588` or `GLN::1234567890123`. The scheme must be one of the 204 in Appendix A. | Each **customer** has one `participantId`. It is checked and normalized (dashes removed). A customer can only send under its own ID. |
+| **Access Point accreditation and certificate** | You (the operator) must be accredited by DBNAlliance as an Access Point. You get an X.509 certificate for AS4 and for the registration API (see *Generating a CSR with OpenSSL*). | Used by the AS4 gateway (`gateway/phase4`) and by the registration client. |
+| **Service Provider Identifier** | Your company's own business identifier as an Access Point. | `Compass:AccessPoint:ServiceProviderId`, used in Message Level Responses. |
+| **SML + SMP registration** | A customer can only **receive** once it is registered in the SML (DNS) and its accepted document types are published in an SMP. | `POST /api/v1/admin/customers/{id}/register` calls the DBNAlliance mTLS registration API. |
+| **AS4 transport** (Profile for AS4) | Messages between Access Points use OASIS BDXR AS4: SOAP 1.2, RSA-SHA256 signatures, AES-256-GCM encryption, signed receipts, retries for up to 12 hours, and duplicate detection. | Delegated to a **phase4** gateway. phase4 is an open-source AS4 implementation with a DBNAlliance profile. |
+| **XHE envelope** | Each document travels inside an OASIS XHE envelope (`dbnalliance-envelope-1.0`). | Built and parsed by Compass (`Xhe/`). |
+| **Core Invoice** (UBL 2.3) | The invoice format: `CustomizationID = …Invoice-2::Invoice##DBNAlliance-1.0-data-Core`, `ProfileID = bdx:noprocess`. | `Ubl/UblInvoiceWriter.cs` and `UblInvoiceReader.cs`. |
+| **Message Level Response / Receipt Acknowledgement** | An MLR rejects a message (Access Point to Access Point, within 24 hours). A Receipt Acknowledgement tells the sender a document was RECEIVED (buyer to seller). | Generated and sent automatically, and also turned into webhook events. |
+| **Environments** | Pilot `sml.dbnalliancepilot.net`, Test `sml.dbnalliance.com`, Production `sml.dbnalliance.net`. | `Compass:Environment`. |
+
+So **customers** (the companies you send and receive for) are the main concept in Compass. Each
+one has a DBNAlliance Participant ID, an API key and a webhook URL.
+
+---
+
+## 2. Quick start (no network needed)
+
+In **Loopback** mode, documents addressed to customers of the same Compass instance are delivered
+internally. This lets you try the full send → receive → webhook → acknowledgement flow without
+certificates or an AS4 gateway.
+
+```bash
+dotnet run --project src/Compass.Api              # http://localhost:5080 (Development settings)
+./scripts/smoke-test.sh                           # end-to-end check (needs curl + jq)
+dotnet run --project tests/Compass.SelfTests      # 70 spec checks (SML hashing, UBL, XHE, SMP signatures …)
+```
+
+> The API project references Swashbuckle, which serves `/openapi/v1.json`. To leave it out, add
+> `-p:CompassOpenApi=false`. `Microsoft.Bcl.Cryptography` is always required, so restoring packages
+> needs NuGet access either way.
+
+Step by step:
+
+```bash
+# 1. Onboard two customers (admin key comes from appsettings.Development.json)
+curl -X POST localhost:5080/api/v1/admin/customers -H "X-Admin-Key: dev-admin-key-change-me" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Gadgets R Us","participantId":"US:EIN::224466889","webhookUrl":"http://localhost:5080/dev/webhook-sink"}'
+#  → { "customer": {...}, "apiKey": "cmp_test_…", "webhookSecret": "whsec_…" }   (shown once)
+
+curl -X POST localhost:5080/api/v1/admin/customers -H "X-Admin-Key: dev-admin-key-change-me" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"ACME Corp","participantId":"GLN::9977554433221","webhookUrl":"http://localhost:5080/dev/webhook-sink"}'
+
+# 2. The seller sends an invoice
+curl -X POST localhost:5080/api/v1/invoices -H "X-Api-Key: <seller apiKey>" \
+  -H "Content-Type: application/json" -d @samples/send-invoice.json
+
+# 3. Watch the events (invoice.received for the buyer, document.sent for the seller)
+curl localhost:5080/dev/webhook-sink
+```
+
+`src/Compass.Api/Compass.Api.http` contains the same calls for Visual Studio, Rider and VS Code.
+
+---
+
+## 3. The API
+
+Every call except `/health` and `/` needs one of these headers:
+
+| Caller | Header | Can use |
+|---|---|---|
+| Your customer | `X-Api-Key: cmp_…` (or `Authorization: Bearer cmp_…`) | `/api/v1/invoices`, `/documents`, `/outbound`, `/inbox`, `/me`, `/lookup` |
+| You (operator) | `X-Admin-Key` | `/api/v1/admin/*`, `/lookup` |
+| AS4 gateway | `X-Gateway-Token` | `/api/v1/network/inbound` |
+
+### Sending
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/v1/invoices` | Send a JSON invoice. Returns **202** with the message. Supports the `Idempotency-Key` header. |
+| POST | `/api/v1/invoices/preview` | Check the invoice and return the computed totals and the UBL, without sending. `?format=xml` returns only the UBL. |
+| POST | `/api/v1/documents?receiverId=…` | Send a ready-made UBL document (for example a Core Credit Note) unchanged. Body: XML. |
+| GET | `/api/v1/outbound[/{id}]` | Status of sent messages: `Queued → Sending → Sent`, or `Retrying` / `Failed`. |
+| GET | `/api/v1/outbound/{id}/ubl` and `/xhe` | The exact documents that were sent. |
+| POST | `/api/v1/outbound/{id}/retry` | Try a failed message again. |
+
+Minimal invoice (the full example is `samples/send-invoice.json`):
+
+```json
+{
+  "receiverId": "GLN::9977554433221",
+  "invoice": {
+    "invoiceNumber": "INV-2026-0001",
+    "dueDate": "2026-12-02",
+    "currency": "USD",
+    "seller": { "name": "Gadgets R Us, Inc.", "address": { "city": "San Francisco", "state": "CA", "country": "US" } },
+    "buyer":  { "name": "ACME Corp.",          "address": { "city": "Cleveland",     "state": "OH", "country": "US" } },
+    "taxes":  [ { "categoryCode": "ST", "percent": 8.0 } ],
+    "lines":  [ { "quantity": 10, "unitCode": "EA", "unitPrice": 25.00, "itemName": "Widget" } ]
+  }
+}
+```
+
+You don't send the seller's identifier: Compass fills in the customer's own Participant ID. The
+buyer's identifier defaults to `receiverId`. Line amounts, allowances and charges, taxes given as a
+`percent`, and all totals are computed for you.
+
+### Receiving
+
+| Method | Path | Purpose |
+|---|---|---|
+| — | your webhook URL | `invoice.received`, `document.received`, `document.sent`, `document.failed`, `document.acknowledged`, `document.rejected` |
+| GET | `/api/v1/inbox[?status=Received]` | Pull alternative to webhooks. |
+| GET | `/api/v1/inbox/{id}/invoice` | A received invoice as Compass JSON (same shape as for sending). |
+| GET | `/api/v1/inbox/{id}/ubl` and `/xhe` | The original documents. |
+| POST | `/api/v1/inbox/{id}/ack` | Mark as processed and send a DBNAlliance **Receipt Acknowledgement** to the sender. |
+| PUT | `/api/v1/me/webhook` | Set or rotate the webhook URL and secret. `POST /api/v1/me/webhook/test` sends a test event. |
+
+An `invoice.received` event looks like this:
+
+```json
+{
+  "id": "evt_…", "type": "invoice.received", "createdAt": "2026-11-02T07:38:38Z", "environment": "pilot",
+  "data": {
+    "inboundId": "in_…", "kind": "invoice",
+    "senderId": "US:EIN::224466889", "receiverId": "GLN::9977554433221",
+    "documentTypeId": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##DBNAlliance-1.0-data-Core",
+    "documentNumber": "INV-2026-0001",
+    "invoice": { "...": "same JSON shape as for sending, including totals" },
+    "ublBase64": "PD94bWwg…",
+    "links": { "ubl": "/api/v1/inbox/in_…/ubl", "acknowledge": "/api/v1/inbox/in_…/ack" }
+  }
+}
+```
+
+Each webhook request carries `X-Compass-Event`, `X-Compass-Delivery` and
+`X-Compass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`. Verify it like this:
+
+```csharp
+bool Verify(string secret, string header, string body)
+{
+    var parts = header.Split(',').Select(p => p.Split('=', 2)).ToDictionary(p => p[0], p => p[1]);
+    var t = long.Parse(parts["t"]);
+    if (Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - t) > 300) return false;   // stale
+    var mac = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes($"{t}.{body}"));
+    return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(parts["v1"]), mac);
+}
+```
+
+Return any 2xx to confirm. Failed deliveries are retried for about 11 hours.
+
+### Network, lookup and admin
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/v1/network/inbound` | **The DBNAlliance network webhook.** The AS4 gateway POSTs each verified XHE envelope here, with `X-AS4-Message-Id` and `X-Sending-Access-Point`. It returns 200 once Compass has taken the message (problems are answered later with an MLR) and 5xx when the sender should retry. |
+| GET | `/api/v1/lookup/{participantId}[?documentTypeId=…]` | Is this company on the network, which document types does it accept, and where is its Access Point? |
+| GET | `/api/v1/admin/status` | Configuration summary and a go-live checklist. |
+| POST/GET/PATCH/DELETE | `/api/v1/admin/customers[/{id}]` | Onboard and manage customers. Creating a customer returns its API key once. |
+| POST | `/api/v1/admin/customers/{id}/rotate-key` | Issue a new API key. |
+| POST | `/api/v1/admin/customers/{id}/register` and `/unregister` | Add or remove the customer in the SML and SMP (mTLS registration API). |
+
+---
+
+## 4. Going live
+
+1. **Get accredited.** Become a DBNAlliance Access Point and generate your CSR (see *DBNAlliance
+   Generating a CSR with OpenSSL v1.1.pdf*). You receive Test or Pilot certificates first, then
+   Production certificates.
+2. **Run the AS4 gateway.** See [`gateway/phase4/README.md`](gateway/phase4/README.md). Put your AP
+   key store at `gateway/phase4/keys/ap.p12`, publish `/as4` over HTTPS on port 443, then:
+   ```bash
+   cp .env.example .env    # fill in
+   docker compose up --build
+   ```
+3. **Configure Compass** (environment variables use `__`, for example `Compass__Transport__Mode`):
+   - `Compass:Transport:Mode = Phase4Gateway`, and `Phase4Token`
+   - `Compass:Security:AdminApiKey`, `GatewayToken`
+   - `Compass:AccessPoint:ServiceProviderId`, `TechnicalContact`, `As4EndpointUrl`
+   - `Compass:Discovery:SmpTrustAnchorFiles`: the DBNAlliance CA certificates. In Production, also
+     set `AllowUntrustedSmpSigner = false` and `CheckRevocation = true`.
+   - `Compass:Registration`: the AP client certificate (`.p12`), the SMP URL, and the requestor name
+     and email.
+4. **Onboard customers.** Use `POST /api/v1/admin/customers` with `"registerOnNetwork": true`, then
+   give each customer its API key and webhook secret.
+5. **Test on Pilot or Test** with another Access Point. Then switch `Compass:Environment` to
+   `Production` and the gateway to `dbnalliance.stage=prod`. Compass refuses to start in Production
+   with the Loopback transport or with untrusted SMP signers allowed.
+6. **Replace the store.** `JsonFileStore` keeps data in memory and in JSON files, which is fine for
+   one instance. For production, implement `ICompassStore` on a database (EF Core with SQL Server or
+   PostgreSQL) and register it in `Program.cs`.
+
+---
+
+## 5. Project layout
+
+```
+src/Compass.Api/
+  Controllers/      REST endpoints (invoices, inbox, network webhook, lookup, admin, dev webhook sink)
+  Dbna/             Spec constants, Participant ID rules, SML DNS-name hashing, the 204 identifier schemes
+  Ubl/              JSON model ⇄ UBL 2.3 Core Invoice, totals, code lists, MLR + Receipt Acknowledgement
+  Xhe/              XHE envelope writer and validating parser
+  Discovery/        DNS NAPTR client (SML), SMP 2.0 client with XML-signature checks, route resolution
+  Transport/        IAccessPointTransport: Phase4GatewayTransport (production), LoopbackTransport (dev)
+  Services/         Outbound queue and dispatcher (AS4-profile retries), inbound processor, webhooks, folder watcher
+  Registration/     DBNAlliance SML/SMP mTLS registration API client
+  Storage/          ICompassStore + JsonFileStore
+  Security/         API key, admin key and gateway token authentication
+gateway/phase4/     phase4 AS4 gateway + Compass bridge (send servlet, inbound forwarder), Dockerfile
+tests/Compass.SelfTests/   Dependency-free test runner (70 checks)
+scripts/smoke-test.sh      End-to-end test in Loopback mode
+samples/send-invoice.json  The Core Invoice example from the spec, as Compass JSON
+```
+
+---
+
+## 6. Design notes and current limits
+
+- **Why AS4 runs in a gateway.** AS4 is a heavy protocol (WS-Security over MIME, AES-GCM, signed
+  receipts) and it has to work byte for byte with other Access Points. phase4 already implements
+  the DBNAlliance AS4 profile. Rewriting it in C# without interoperability tests would be risky. The
+  `IAccessPointTransport` interface lets you swap in another gateway later (Holodeck, Domibus, or a
+  native implementation).
+- **Inbound without the bridge.** If you run a stock phase4 server, set `Compass:Inbound:WatchFolder`
+  to its storage folder. Compass will then pick up the `*.xhe` files it writes. Message Level
+  Responses need the AS4 message ID, so they are only sent when the bridge is used.
+- **Validation.** Compass checks the Core Invoice rules it relies on: required fields, ISO 4217
+  currencies, ISO 3166 countries, UBL 2.3 element order, profile identifiers, and arithmetic. It does
+  not run the full XSD or the published schematrons. Add that in `InboundProcessor.ValidateInvoice` if
+  you need it.
+- **SMP signatures** are checked with .NET `SignedXml`. OASIS SMP 2.0 signs with Canonical XML 1.1,
+  which .NET does not ship. Compass maps it to Canonical XML 1.0, which gives identical output for SMP
+  documents because they contain no `xml:id` or `xml:base` attributes. The self tests check this.
+- **Not covered yet:** XHE payload encryption (optional in the spec; encrypted payloads are passed
+  through to the customer as-is), Extended Invoice and Remittance Advice mapping (they can be sent as
+  raw UBL through `/documents`), and hosting your own SMP (Compass uses the DBNAlliance registration
+  API instead).
+- **Points to confirm during onboarding:**
+  - The format of the `CN` in DBNAlliance AP certificates. The bridge passes it on as the sending
+    Access Point's identifier for MLRs.
+  - Which trust store to use for each stage. The phase4 demo code uses the Pilot store everywhere.
+  - The Receipt Acknowledgement root element. The profile's table names `DocumentStatus`, but its
+    document type ID is `ApplicationResponse`. Compass follows the ID.

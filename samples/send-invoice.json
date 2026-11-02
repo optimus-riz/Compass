@@ -1,0 +1,66 @@
+{
+  "receiverId": "GLN::9977554433221",
+  "invoice": {
+    "invoiceNumber": "INV-2026-0001",
+    "issueDate": "2026-11-02",
+    "dueDate": "2026-12-02",
+    "currency": "USD",
+    "note": "Thank you for your business",
+    "purchaseOrderNumber": "PO-4300022",
+    "seller": {
+      "name": "Gadgets R Us, Inc.",
+      "address": {
+        "lines": ["24 Willie Mays Plz"],
+        "city": "San Francisco",
+        "postalCode": "94107",
+        "state": "CA",
+        "country": "US"
+      },
+      "contact": { "name": "Accounts Receivable", "email": "ar@gadgets.example" }
+    },
+    "buyer": {
+      "name": "ACME Corp.",
+      "address": {
+        "lines": ["1100 E 9th St."],
+        "city": "Cleveland",
+        "postalCode": "44114",
+        "state": "OH",
+        "country": "US"
+      },
+      "contact": { "name": "E. Presley" }
+    },
+    "payment": {
+      "meansCode": "T",
+      "paymentId": "INV-2026-0001",
+      "accountNumber": "1234567890123",
+      "routingNumber": "54321",
+      "terms": "Net 30"
+    },
+    "allowanceCharges": [
+      { "isCharge": false, "reason": "Returning customer's discount", "amount": 100.00 },
+      { "isCharge": true, "reason": "Plastic bag", "amount": 1.00 }
+    ],
+    "taxes": [
+      { "categoryCode": "LT", "amount": 25.50 }
+    ],
+    "lines": [
+      {
+        "quantity": 1,
+        "unitCode": "EA",
+        "unitPrice": 200.00,
+        "itemName": "Giant ballpoint pen",
+        "sellerItemId": "PEN-XL",
+        "allowanceCharges": [
+          { "isCharge": false, "reason": "March promotion", "amount": 50.00 }
+        ]
+      },
+      {
+        "quantity": 100,
+        "unitCode": "EA",
+        "unitPrice": 1.00,
+        "itemName": "Jumbo paper sheets",
+        "itemDescription": "Jumbo paper sheets for use with matching giant ballpoint pen"
+      }
+    ]
+  }
+}

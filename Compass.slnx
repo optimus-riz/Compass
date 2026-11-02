@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Compass.Api/Compass.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Compass.SelfTests/Compass.SelfTests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,10 @@
+bin/
+obj/
+data/
+*.user
+.vs/
+.idea/
+*.p12
+*.pfx
+*.key
+gateway/phase4/keys/

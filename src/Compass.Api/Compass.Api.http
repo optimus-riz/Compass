@@ -1,0 +1,98 @@
+### Compass – requests for Visual Studio / Rider / VS Code REST Client
+@base = http://localhost:5080
+@adminKey = dev-admin-key-change-me
+@gatewayToken = dev-gateway-token-change-me
+# Paste the apiKey values returned by "Create customer" here:
+@sellerKey = cmp_test_xxx
+@buyerKey = cmp_test_xxx
+
+### Service info
+GET {{base}}/
+
+### Admin: configuration status and onboarding checklist
+GET {{base}}/api/v1/admin/status
+X-Admin-Key: {{adminKey}}
+
+### Admin: create the seller customer (returns apiKey + webhookSecret once)
+POST {{base}}/api/v1/admin/customers
+X-Admin-Key: {{adminKey}}
+Content-Type: application/json
+
+{
+  "name": "Gadgets R Us, Inc.",
+  "participantId": "US:EIN::224466889",
+  "contactEmail": "ar@gadgets.example",
+  "webhookUrl": "{{base}}/dev/webhook-sink"
+}
+
+### Admin: create the buyer customer
+POST {{base}}/api/v1/admin/customers
+X-Admin-Key: {{adminKey}}
+Content-Type: application/json
+
+{
+  "name": "ACME Corp.",
+  "participantId": "GLN::9977554433221",
+  "webhookUrl": "{{base}}/dev/webhook-sink"
+}
+
+### Admin: register a customer in the DBNAlliance SML/SMP (needs Compass:Registration settings)
+POST {{base}}/api/v1/admin/customers/cus_xxx/register
+X-Admin-Key: {{adminKey}}
+
+### Lookup a company on the network
+GET {{base}}/api/v1/lookup/GLN::9977554433221?documentTypeId=urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice%23%23DBNAlliance-1.0-data-Core
+X-Api-Key: {{sellerKey}}
+
+### Preview an invoice (validation + totals + UBL, nothing is sent)
+POST {{base}}/api/v1/invoices/preview
+X-Api-Key: {{sellerKey}}
+Content-Type: application/json
+
+< ../../samples/send-invoice.json
+
+### Send an invoice
+POST {{base}}/api/v1/invoices
+X-Api-Key: {{sellerKey}}
+Idempotency-Key: inv-2026-0001
+Content-Type: application/json
+
+< ../../samples/send-invoice.json
+
+### Sent documents
+GET {{base}}/api/v1/outbound
+X-Api-Key: {{sellerKey}}
+
+### Buyer inbox
+GET {{base}}/api/v1/inbox
+X-Api-Key: {{buyerKey}}
+
+### Received invoice as JSON
+GET {{base}}/api/v1/inbox/in_xxx/invoice
+X-Api-Key: {{buyerKey}}
+
+### Acknowledge (sends a Receipt Acknowledgement to the seller)
+POST {{base}}/api/v1/inbox/in_xxx/ack
+X-Api-Key: {{buyerKey}}
+Content-Type: application/json
+
+{ "sendReceiptAcknowledgement": true }
+
+### Configure my webhook
+PUT {{base}}/api/v1/me/webhook
+X-Api-Key: {{buyerKey}}
+Content-Type: application/json
+
+{ "url": "https://erp.acme.example/compass/webhook" }
+
+### Events received by the development webhook sink
+GET {{base}}/dev/webhook-sink
+
+### Network inbound (what the AS4 gateway calls)
+POST {{base}}/api/v1/network/inbound
+X-Gateway-Token: {{gatewayToken}}
+X-AS4-Message-Id: test-as4-1
+X-Sending-Access-Point: US:EIN::000000000
+Content-Type: application/xml
+
+<not-an-envelope/>

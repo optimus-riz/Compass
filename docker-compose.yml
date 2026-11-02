@@ -1,0 +1,52 @@
+# Compass + phase4 AS4 gateway.
+#   cp .env.example .env   # fill in the secrets
+#   docker compose up --build
+#
+# Compass REST API:  http://localhost:5080
+# AS4 endpoint:      http://localhost:8080/as4  (must be published as https://... on port 443 for the network)
+services:
+  compass:
+    build:
+      context: .
+      dockerfile: src/Compass.Api/Dockerfile
+    ports:
+      - "5080:8080"
+    environment:
+      Compass__Environment: ${DBNA_ENVIRONMENT:-Pilot}
+      Compass__Security__AdminApiKey: ${COMPASS_ADMIN_KEY:?set COMPASS_ADMIN_KEY}
+      Compass__Security__GatewayToken: ${COMPASS_GATEWAY_TOKEN:?set COMPASS_GATEWAY_TOKEN}
+      Compass__AccessPoint__ServiceProviderId: ${AP_SERVICE_PROVIDER_ID:-}
+      Compass__AccessPoint__TechnicalContact: ${AP_TECHNICAL_CONTACT:-}
+      Compass__AccessPoint__As4EndpointUrl: ${AP_AS4_ENDPOINT_URL:-}
+      Compass__Transport__Mode: Phase4Gateway
+      Compass__Transport__Phase4BaseUrl: http://as4-gateway:8080
+      Compass__Transport__Phase4Token: ${PHASE4_TOKEN:?set PHASE4_TOKEN}
+    volumes:
+      - compass-data:/data
+    depends_on:
+      - as4-gateway
+
+  as4-gateway:
+    build:
+      context: gateway/phase4
+    ports:
+      - "8080:8080"
+    environment:
+      JAVA_OPTS: >-
+        -Ddbnalliance.stage=${PHASE4_STAGE:-pilot}
+        -Ddbnalliance.seatid=${AP_SEAT_ID:-CHANGEME}
+        -Dphase4.endpoint.address=${AP_AS4_ENDPOINT_URL:-http://localhost:8080/as4}
+        -Dphase4.api.requiredtoken=${PHASE4_TOKEN}
+        -Dcompass.url=http://compass:8080
+        -Dcompass.gatewaytoken=${COMPASS_GATEWAY_TOKEN}
+        -Dorg.apache.wss4j.crypto.merlin.keystore.file=/keys/ap.p12
+        -Dorg.apache.wss4j.crypto.merlin.keystore.password=${AP_KEYSTORE_PASSWORD:-CHANGEME}
+        -Dorg.apache.wss4j.crypto.merlin.keystore.alias=${AP_KEYSTORE_ALIAS:-ap}
+        -Dorg.apache.wss4j.crypto.merlin.keystore.private.password=${AP_KEYSTORE_PASSWORD:-CHANGEME}
+    volumes:
+      - ./gateway/phase4/keys:/keys:ro
+      - phase4-data:/var/phase4
+
+volumes:
+  compass-data:
+  phase4-data:
