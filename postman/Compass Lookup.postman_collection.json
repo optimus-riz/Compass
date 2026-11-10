@@ -1,0 +1,99 @@
+{
+  "info": {
+    "name": "Compass - DBNAlliance lookup",
+    "description": "Looks up a participant on the DBNAlliance network through Compass (SML DNS → SMP ServiceGroup → ServiceMetadata).\n\nThe network that is searched is Compass's own Compass:Environment setting (Pilot, Test or Production), not something the request chooses. For DUNS::000000012 (Avalara, certification partner) run Compass with the \"http (Test network)\" launch profile.\n\nSet baseUrl and adminKey in the collection variables. Locally the admin key is the one in appsettings.Development.json.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      { "key": "key", "value": "X-Admin-Key", "type": "string" },
+      { "key": "value", "value": "{{adminKey}}", "type": "string" },
+      { "key": "in", "value": "header", "type": "string" }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Document type IDs contain '#' and ':', which must be percent-encoded in a URL.",
+          "pm.variables.set('participantIdEncoded', encodeURIComponent(pm.collectionVariables.get('participantId')));",
+          "pm.variables.set('documentTypeIdEncoded', encodeURIComponent(pm.collectionVariables.get('documentTypeId')));",
+          "pm.variables.set('receiptAckTypeEncoded', encodeURIComponent(pm.collectionVariables.get('receiptAckType')));"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "url": { "raw": "{{baseUrl}}/health", "host": ["{{baseUrl}}"], "path": ["health"] }
+      }
+    },
+    {
+      "name": "Service info (shows which network is searched)",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "url": { "raw": "{{baseUrl}}/", "host": ["{{baseUrl}}"], "path": [""] }
+      }
+    },
+    {
+      "name": "Lookup participant",
+      "request": {
+        "method": "GET",
+        "description": "Steps 1-3: SML DNS name, SMP URL and the document types the participant accepts.",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/lookup/{{participantIdEncoded}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "lookup", "{{participantIdEncoded}}"]
+        }
+      }
+    },
+    {
+      "name": "Lookup participant + route for a document type",
+      "request": {
+        "method": "GET",
+        "description": "Also step 4: the receiving Access Point (AS4 address, contact, certificate) for documentTypeId.",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/lookup/{{participantIdEncoded}}?documentTypeId={{documentTypeIdEncoded}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "lookup", "{{participantIdEncoded}}"],
+          "query": [{ "key": "documentTypeId", "value": "{{documentTypeIdEncoded}}" }]
+        }
+      }
+    },
+    {
+      "name": "Route for a Receipt Acknowledgement (spelling check)",
+      "request": {
+        "method": "GET",
+        "description": "Asks for the Receipt Acknowledgement in the profile's spelling. route.documentTypeId shows the spelling the receiver actually registered, which is the one Compass sends.",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/lookup/{{participantIdEncoded}}?documentTypeId={{receiptAckTypeEncoded}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "lookup", "{{participantIdEncoded}}"],
+          "query": [{ "key": "documentTypeId", "value": "{{receiptAckTypeEncoded}}" }]
+        }
+      }
+    },
+    {
+      "name": "Admin status (configuration checklist)",
+      "request": {
+        "method": "GET",
+        "url": { "raw": "{{baseUrl}}/api/v1/admin/status", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "status"] }
+      }
+    }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5080" },
+    { "key": "adminKey", "value": "dev-admin-key-change-me" },
+    { "key": "participantId", "value": "DUNS::000000012" },
+    { "key": "documentTypeId", "value": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##DBNAlliance-1.0-data-Core" },
+    { "key": "receiptAckType", "value": "urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2::ApplicationResponse##DBNAlliance-1.0-data-receiptacknowledgement" }
+  ]
+}

@@ -89,7 +89,9 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
         if (root.Name.NamespaceName == Ns.Xhe)
             throw new OutboundValidationException("Send the business document itself; Compass creates the XHE envelope.");
         var info = UblInvoiceReader.Inspect(root);
-        if (info.CustomizationId is null || !DbnaConstants.KnownDocumentTypes.Contains(info.CustomizationId, StringComparer.OrdinalIgnoreCase))
+        var knownSpelling = info.CustomizationId is null ? null
+            : DbnaConstants.KnownDocumentTypes.FirstOrDefault(t => DbnaConstants.SpellingsOf(t).Contains(info.CustomizationId, StringComparer.OrdinalIgnoreCase));
+        if (knownSpelling is null)
             throw new OutboundValidationException(
                 $"cbc:CustomizationID '{info.CustomizationId}' is not a DBNAlliance document type. Known types: " +
                 string.Join(", ", DbnaConstants.KnownDocumentTypes));
@@ -98,7 +100,9 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
             throw new OutboundValidationException(
                 $"The document's supplier/sender party is {info.SupplierId} but you can only send as {sender}.");
 
-        var docType = DbnaConstants.KnownDocumentTypes.First(t => t.Equals(info.CustomizationId, StringComparison.OrdinalIgnoreCase));
+        // Keep the document's own spelling of a response type so the envelope matches it.
+        var docType = knownSpelling.Equals(info.CustomizationId!.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? knownSpelling : info.CustomizationId.Trim();
         var message = await QueueAsync(customer.Id, "document", sender, receiver, docType, info.ProfileId ?? DbnaConstants.NoProcess,
             root, info.DocumentId, idempotencyKey, inReplyTo: null, description: $"{info.RootName} {info.DocumentId}");
         return (message, false);

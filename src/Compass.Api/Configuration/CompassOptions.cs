@@ -189,10 +189,14 @@ public sealed class RegistrationOptions
     /// <summary>Document types registered for every customer (defaults below when empty).</summary>
     public List<string> DocumentTypes { get; set; } = [];
 
+    /// <summary>The responses are registered in both spellings so senders find them whichever one they use.</summary>
     public static readonly string[] DefaultDocumentTypes =
     [
         DbnaConstants.DocTypeCoreInvoice,
         DbnaConstants.DocTypeCoreCreditNote,
-        DbnaConstants.DocTypeReceiptAcknowledgement
+        DbnaConstants.DocTypeReceiptAcknowledgement,
+        DbnaConstants.DocTypeReceiptAcknowledgementAlt,
+        DbnaConstants.DocTypeMessageLevelResponse,
+        DbnaConstants.DocTypeMessageLevelResponseAlt
     ];
 }

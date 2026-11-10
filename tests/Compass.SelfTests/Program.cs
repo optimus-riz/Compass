@@ -244,6 +244,53 @@ await Section("Response documents (MLR and Receipt Acknowledgement)", () =>
 });
 
 // ---------------------------------------------------------------------------------------------
+await Section("Response document type spellings (profiles vs. Access Points such as Avalara)", () =>
+{
+    Check("Every Receipt Acknowledgement spelling is recognized",
+        DbnaConstants.ReceiptAcknowledgementSpellings.All(DbnaConstants.IsReceiptAcknowledgement) &&
+        DbnaConstants.IsReceiptAcknowledgement(DbnaConstants.DocTypeReceiptAcknowledgementAlt.ToUpperInvariant()));
+    Check("Every MLR spelling is recognized", DbnaConstants.MessageLevelResponseSpellings.All(DbnaConstants.IsMessageLevelResponse));
+    Check("An invoice is neither", !DbnaConstants.IsReceiptAcknowledgement(DbnaConstants.DocTypeCoreInvoice) &&
+        !DbnaConstants.IsMessageLevelResponse(DbnaConstants.DocTypeCoreInvoice));
+    Check("Invoices have a single spelling", DbnaConstants.SpellingsOf(DbnaConstants.DocTypeCoreInvoice).Count == 1);
+
+    // The ServiceGroup of DUNS::000000012 on the Test network (Avalara), as seen on 2026-11-10.
+    string[] avalara =
+    [
+        DbnaConstants.DocTypeCoreCreditNote, DbnaConstants.DocTypeCoreInvoice, DbnaConstants.DocTypeExtendedInvoiceEmbedded,
+        DbnaConstants.DocTypeMessageLevelResponseAlt, DbnaConstants.DocTypeReceiptAcknowledgementAlt
+    ];
+    Check("Receipt Acknowledgement is sent in Avalara's spelling",
+        DbnaConstants.FindRegisteredSpelling(DbnaConstants.DocTypeReceiptAcknowledgement, avalara) == DbnaConstants.DocTypeReceiptAcknowledgementAlt);
+    Check("MLR is sent in Avalara's spelling",
+        DbnaConstants.FindRegisteredSpelling(DbnaConstants.DocTypeMessageLevelResponse, avalara) == DbnaConstants.DocTypeMessageLevelResponseAlt);
+    Check("The profile's spelling wins when both are registered",
+        DbnaConstants.FindRegisteredSpelling(DbnaConstants.DocTypeReceiptAcknowledgement,
+            [DbnaConstants.DocTypeReceiptAcknowledgementAlt, DbnaConstants.DocTypeReceiptAcknowledgement]) == DbnaConstants.DocTypeReceiptAcknowledgement);
+    Check("The receiver's exact casing is used", DbnaConstants.FindRegisteredSpelling(DbnaConstants.DocTypeCoreInvoice,
+        [DbnaConstants.DocTypeCoreInvoice.ToLowerInvariant()]) == DbnaConstants.DocTypeCoreInvoice.ToLowerInvariant());
+    Check("Unregistered type → null", DbnaConstants.FindRegisteredSpelling(DbnaConstants.DocTypeReceiptAcknowledgement,
+        [DbnaConstants.DocTypeCoreInvoice]) is null);
+
+    var ra = ResponseDocuments.ReceiptAcknowledgement("ra_2", buyer, seller, "INV-1", null, null, DateTimeOffset.UtcNow);
+    var xhe = XheSerializer.ToUtf8Bytes(XheSerializer.Create("ra_2", DateTimeOffset.UtcNow, buyer, seller, ra.Root!,
+        DbnaConstants.DocTypeReceiptAcknowledgement, DbnaConstants.NoProcess, null));
+    var rewritten = XheSerializer.Parse(XheSerializer.ParseXml(
+        OutboundDispatcher.ReplaceDocumentType(xhe, DbnaConstants.DocTypeReceiptAcknowledgement, DbnaConstants.DocTypeReceiptAcknowledgementAlt)));
+    XNamespace cbc = Ns.Cbc;
+    Check("Rewrite changes the XHE payload type", rewritten.Principal.DocumentTypeId == DbnaConstants.DocTypeReceiptAcknowledgementAlt,
+        rewritten.Principal.DocumentTypeId);
+    Check("Rewrite changes the document's CustomizationID",
+        rewritten.Principal.XmlContent!.Element(cbc + "CustomizationID")!.Value == DbnaConstants.DocTypeReceiptAcknowledgementAlt);
+
+    var registered = RegistrationOptions.DefaultDocumentTypes;
+    Check("Registration covers MLR and both response spellings",
+        registered.Contains(DbnaConstants.DocTypeMessageLevelResponse) && registered.Contains(DbnaConstants.DocTypeMessageLevelResponseAlt) &&
+        registered.Contains(DbnaConstants.DocTypeReceiptAcknowledgement) && registered.Contains(DbnaConstants.DocTypeReceiptAcknowledgementAlt));
+    return Task.CompletedTask;
+});
+
+// ---------------------------------------------------------------------------------------------
 await Section("SMP 2.0 client: XML signature (C14N 1.1) and endpoint parsing", async () =>
 {
     using var rsa = RSA.Create(2048);

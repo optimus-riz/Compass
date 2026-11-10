@@ -55,7 +55,7 @@ public sealed class InboundProcessor(
         }
 
         var payload = envelope.Principal;
-        var isResponseToAccessPoint = string.Equals(payload.DocumentTypeId, DbnaConstants.DocTypeMessageLevelResponse, StringComparison.OrdinalIgnoreCase);
+        var isResponseToAccessPoint = DbnaConstants.IsMessageLevelResponse(payload.DocumentTypeId);
 
         Customer? customer = null;
         foreach (var to in envelope.To)
@@ -98,7 +98,7 @@ public sealed class InboundProcessor(
         await store.SaveDocumentAsync($"{inbound.Id}.ubl.xml", XheSerializer.ToUtf8Bytes(new XDocument(new XDeclaration("1.0", "UTF-8", null), root)));
 
         var docType = inbound.DocumentTypeId ?? "";
-        if (docType.Equals(DbnaConstants.DocTypeReceiptAcknowledgement, StringComparison.OrdinalIgnoreCase) || isResponseToAccessPoint)
+        if (DbnaConstants.IsReceiptAcknowledgement(docType) || isResponseToAccessPoint)
             return await HandleResponseAsync(inbound, root, isResponseToAccessPoint);
 
         InvoiceDto? invoice = null;
