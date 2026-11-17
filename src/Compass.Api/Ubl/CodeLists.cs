@@ -39,7 +39,22 @@ public static class CodeLists
         "VE", "VG", "VI", "VN", "VU", "WF", "WS", "XI", "YE", "YT", "ZA", "ZM", "ZW"
     };
 
+    /// <summary>
+    /// cbc:PaymentMeansCode values accepted by the DBNAlliance Core Invoice schematron
+    /// ("DBNA Core Invoice Profile 1.0 Minimum.sch", "X12 Payment Method Type code list").
+    /// </summary>
+    private static readonly HashSet<string> PaymentMeansCodes = new(StringComparer.Ordinal)
+    {
+        "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18",
+        "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36",
+        "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "52", "54", "55", "56",
+        "57", "58", "61", "63", "64", "65", "67", "68", "70", "71", "72", "73", "74", "75", "76", "77",
+        "CA", "CO", "CT", "NC", "PP", "RO", "ZZ"
+    };
+
     public static bool IsCurrency(string? code) => code is not null && Currencies.Contains(code.Trim());
+
+    public static bool IsPaymentMeans(string? code) => code is not null && PaymentMeansCodes.Contains(code.Trim());
 
     public static bool IsCountry(string? code) => code is not null && Countries.Contains(code.Trim());
 }

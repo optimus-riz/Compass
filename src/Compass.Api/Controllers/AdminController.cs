@@ -36,6 +36,8 @@ public sealed class AdminController(
         if (string.IsNullOrWhiteSpace(o.Security.GatewayToken)) checklist.Add("Set Compass:Security:GatewayToken so the AS4 gateway can deliver inbound documents.");
         if (o.Discovery.SmpTrustAnchorFiles.Count == 0) checklist.Add("Add the DBNAlliance CA certificates to Compass:Discovery:SmpTrustAnchorFiles.");
         if (!registration.IsConfigured) checklist.Add("Configure Compass:Registration (client certificate + SmpUrl) to register customers in the SML/SMP.");
+        var certificateError = registration.CertificateError;
+        if (certificateError is not null) checklist.Add($"Compass:Registration:ClientCertificatePath cannot be used: {certificateError}");
         if (string.IsNullOrWhiteSpace(o.AccessPoint.As4EndpointUrl)) checklist.Add("Set Compass:AccessPoint:As4EndpointUrl (public AS4 URL of the gateway).");
 
         return Ok(new
@@ -44,7 +46,8 @@ public sealed class AdminController(
             smlZone = o.SmlZone,
             transport = transport.Name,
             accessPoint = o.AccessPoint,
-            registrationConfigured = registration.IsConfigured,
+            registrationConfigured = registration.IsConfigured && certificateError is null,
+            registrationCertificateError = certificateError,
             smpTrustAnchors = o.Discovery.SmpTrustAnchorFiles.Count,
             checklist
         });
@@ -136,6 +139,8 @@ public sealed class AdminController(
         if (c is null) return NotFound();
         if (!registration.IsConfigured)
             return Problem("Registration is not configured: set Compass:Registration:ClientCertificatePath and SmpUrl.", statusCode: 409);
+        if (registration.CertificateError is { } certificateError)
+            return Problem($"The registration client certificate cannot be used: {certificateError}", statusCode: 409);
         var results = await RegisterAsync(c);
         return Ok(new { customer = CustomerView.From(c), results });
     }

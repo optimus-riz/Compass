@@ -147,7 +147,10 @@ public sealed class DeliveryDto
 
 public sealed class PaymentDto
 {
-    /// <summary>X12 payment method type code (cbc:PaymentMeansCode), e.g. "T".</summary>
+    /// <summary>
+    /// X12 payment method type code (cbc:PaymentMeansCode), e.g. "30" (credit transfer) or "31" (debit transfer).
+    /// Allowed values: CodeLists.IsPaymentMeans. "ZZ" (mutually defined) when empty.
+    /// </summary>
     public string? MeansCode { get; set; }
 
     /// <summary>Remittance reference the payer should quote (cbc:PaymentID).</summary>

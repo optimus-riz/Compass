@@ -28,8 +28,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- X509CertificateLoader is built in from .NET 9; this package provides it on .NET 8. -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="9.0.*" />
+    <!--
+      X509CertificateLoader is built in from .NET 9; this package provides it on .NET 8. Pinned: a floating
+      version once left an older DLL in a publish folder that the new build could not load.
+    -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="9.0.23" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(CompassOpenApi)' == 'true'">

@@ -113,7 +113,7 @@ InvoiceDto SpecExampleInvoice() => new()
         Name = "ACME Corp.", Contact = new ContactDto { Name = "E. Presley" },
         Address = new AddressDto { Lines = ["1100 E 9th St."], City = "Cleveland", PostalCode = "44114", State = "OH" }
     },
-    Payment = new PaymentDto { MeansCode = "T", PaymentId = "INVOICE-10004", AccountNumber = "1234567890123", RoutingNumber = "54321" },
+    Payment = new PaymentDto { MeansCode = "31", PaymentId = "INVOICE-10004", AccountNumber = "1234567890123", RoutingNumber = "54321" },
     AllowanceCharges =
     [
         new AllowanceChargeDto { IsCharge = false, Reason = "Returning customer's discount", Amount = 100m },
@@ -180,6 +180,16 @@ await Section("Invoice JSON → DBNAlliance Core Invoice (UBL 2.3)", () =>
     bad.Seller.Address!.Country = "QQ";
     var badErrors = InvoiceCalculator.Validate(bad);
     Check("Invalid currency and country are reported", badErrors.ContainsKey("currency") && badErrors.ContainsKey("seller.address.country"));
+
+    // The DBNAlliance schematron only accepts X12 payment method type codes (Storecove rejected "T").
+    var badMeans = SpecExampleInvoice();
+    badMeans.Payment!.MeansCode = "T";
+    Check("Payment means 'T' is refused before sending", InvoiceCalculator.Validate(badMeans).ContainsKey("payment.meansCode"));
+    var noMeans = SpecExampleInvoice();
+    noMeans.Payment!.MeansCode = null;
+    InvoiceCalculator.Compute(noMeans);
+    Check("Missing payment means is written as ZZ",
+        UblInvoiceWriter.Write(noMeans, seller, buyer).Root!.Descendants(cbc + "PaymentMeansCode").Single().Value == "ZZ");
 
     var pct = SpecExampleInvoice();
     pct.Taxes = [new TaxDto { CategoryCode = "ST", Percent = 10m }];

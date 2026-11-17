@@ -184,14 +184,17 @@ public class CompassSendServlet extends HttpServlet
     aResponse.getWriter ().write (aReport.getAsJsonString ());
   }
 
-  /** "US:EIN::123456789" to a DBNAlliance participant identifier. */
+  /**
+   * "US:EIN::123456789" to a DBNAlliance participant identifier. The scheme keeps the case Compass sends
+   * (the Appendix A spelling, e.g. "US:EIN", "DUNS", "GLN"): phase4 compares the scheme in the SMP response
+   * case-sensitively, and the DBNAlliance shared SMP answers with the case it stored, not the case requested.
+   */
   private static IParticipantIdentifier _participant (final String s)
   {
     final int i = s.indexOf ("::");
     if (i <= 0)
       throw new IllegalArgumentException ("Participant ID must be '{scheme}::{value}': " + s);
-    return Phase4DBNAllianceSender.IF.createParticipantIdentifier (s.substring (0, i).toLowerCase (java.util.Locale.ROOT),
-                                                                   s.substring (i + 2));
+    return Phase4DBNAllianceSender.IF.createParticipantIdentifier (s.substring (0, i), s.substring (i + 2));
   }
 
   /** "bdx-docid-qns::urn:...##DBNAlliance-1.0-data-Core" to a document type identifier. */

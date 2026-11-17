@@ -79,6 +79,9 @@ public static class InvoiceCalculator
             Add("dueDate", "Due date is before the issue date.");
         if (invoice.InvoicePeriod is { } p && p.EndDate < p.StartDate)
             Add("invoicePeriod", "End date is before the start date.");
+        if (!string.IsNullOrWhiteSpace(invoice.Payment?.MeansCode) && !CodeLists.IsPaymentMeans(invoice.Payment.MeansCode))
+            Add("payment.meansCode", $"'{invoice.Payment.MeansCode}' is not an X12 payment method type code " +
+                                     "(e.g. 30 credit transfer, 31 debit transfer, 20 check, ZZ mutually defined).");
 
         ValidateParty(invoice.Seller, "seller", Add, identifierRequired: false);
         ValidateParty(invoice.Buyer, "buyer", Add, identifierRequired: false);

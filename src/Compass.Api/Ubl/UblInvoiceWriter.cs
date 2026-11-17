@@ -118,7 +118,7 @@ public static class UblInvoiceWriter
 
     private static XElement PaymentMeans(PaymentDto p) =>
         new(Cac + "PaymentMeans",
-            Cb("PaymentMeansCode", p.MeansCode ?? "ZZZ"),
+            Cb("PaymentMeansCode", string.IsNullOrWhiteSpace(p.MeansCode) ? "ZZ" : p.MeansCode.Trim()),
             Opt("PaymentID", p.PaymentId),
             p.AccountNumber is not null
                 ? new XElement(Cac + "PayeeFinancialAccount",
