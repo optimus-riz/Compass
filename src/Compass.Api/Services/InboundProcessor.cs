@@ -114,6 +114,14 @@ public sealed class InboundProcessor(
                 return await RejectAsync(envelope, meta, errors, inbound);
             }
             invoice = UblInvoiceReader.ReadInvoice(root);
+            // Extended Invoice: embedded files and extra XHE payloads. Listed without content (download links).
+            var attachments = Attachments.Find(root, envelope);
+            if (attachments.Count > 0)
+            {
+                invoice.Attachments = attachments.Select(a => Attachments.ToDto(a, $"/api/v1/inbox/{inbound.Id}/attachments")).ToList();
+                logger.LogInformation("Invoice {Number} from {Sender} has {Count} attachment(s): {Files}", info.DocumentId,
+                    inbound.SenderId, attachments.Count, string.Join(", ", attachments.Select(a => $"{a.FileName} ({a.Source})")));
+            }
         }
         else if (info.RootName == "CreditNote")
         {
@@ -166,9 +174,13 @@ public sealed class InboundProcessor(
         return errors;
     }
 
+    private const int MaxWebhookUblBytes = 1_000_000;
+
     private async Task NotifyReceivedAsync(Customer customer, InboundMessage inbound, InvoiceDto? invoice, XElement? ubl)
     {
-        var includeUbl = options.Value.Webhooks.IncludeUblInPayload && ubl is not null;
+        // Embedded attachments can make the UBL many MB; webhooks stay small and link to it instead.
+        var ublBytes = options.Value.Webhooks.IncludeUblInPayload && ubl is not null ? XheSerializer.ToUtf8Bytes(new XDocument(ubl)) : null;
+        var includeUbl = ublBytes is not null && ublBytes.Length <= MaxWebhookUblBytes;
         var data = new
         {
             inboundId = inbound.Id,
@@ -181,12 +193,13 @@ public sealed class InboundProcessor(
             as4MessageId = inbound.As4MessageId,
             receivedAt = inbound.ReceivedAt,
             invoice,
-            ublBase64 = includeUbl ? Convert.ToBase64String(XheSerializer.ToUtf8Bytes(new XDocument(ubl))) : null,
+            ublBase64 = includeUbl ? Convert.ToBase64String(ublBytes!) : null,
             links = new
             {
                 self = $"/api/v1/inbox/{inbound.Id}",
                 ubl = ubl is null ? null : $"/api/v1/inbox/{inbound.Id}/ubl",
                 xhe = $"/api/v1/inbox/{inbound.Id}/xhe",
+                attachments = invoice?.Attachments is { Count: > 0 } ? $"/api/v1/inbox/{inbound.Id}/attachments" : null,
                 acknowledge = $"/api/v1/inbox/{inbound.Id}/ack"
             }
         };

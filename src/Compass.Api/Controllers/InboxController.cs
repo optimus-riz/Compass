@@ -39,7 +39,33 @@ public sealed class InboxController(ICompassStore store, InboundProcessor inboun
         if (m.Kind != "invoice") return Conflict(new { error = $"Document {id} is a {m.Kind}, not an invoice." });
         var bytes = await store.ReadDocumentAsync($"{id}.ubl.xml");
         if (bytes is null) return NotFound();
-        return Ok(UblInvoiceReader.ReadInvoice(XheSerializer.ParseXml(bytes).Root!));
+        var invoice = UblInvoiceReader.ReadInvoice(XheSerializer.ParseXml(bytes).Root!);
+        var found = await AttachmentFiles.FindAsync(store, id);
+        if (found is { Count: > 0 })
+            invoice.Attachments = found.Select(a => Attachments.ToDto(a, $"/api/v1/inbox/{id}/attachments")).ToList();
+        return Ok(invoice);
+    }
+
+    /// <summary>
+    /// Files received with a document: embedded in the invoice (Extended Invoice, embedded attachments) and extra
+    /// payloads of the XHE envelope (envelope attachments, e.g. a PDF copy of the invoice). Without their content;
+    /// download each with its downloadUrl.
+    /// </summary>
+    [HttpGet("{id}/attachments")]
+    [ProducesResponseType<IEnumerable<AttachmentDto>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ListAttachments(string id)
+    {
+        if (await OwnedAsync(id) is null) return NotFound();
+        var found = await AttachmentFiles.FindAsync(store, id);
+        return found is null ? NotFound() : Ok(found.Select(a => Attachments.ToDto(a, $"/api/v1/inbox/{id}/attachments")));
+    }
+
+    /// <summary>Download one received attachment (index from the list, starting at 1).</summary>
+    [HttpGet("{id}/attachments/{index:int}")]
+    public async Task<IActionResult> GetAttachment(string id, int index)
+    {
+        if (await OwnedAsync(id) is null) return NotFound();
+        return AttachmentFiles.Download(await AttachmentFiles.FindAsync(store, id), index, this);
     }
 
     /// <summary>The original UBL business document.</summary>

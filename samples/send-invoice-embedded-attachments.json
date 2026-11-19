@@ -1,0 +1,107 @@
+{
+  "receiverId": "GLN::9977554433221",
+  "invoice": {
+    "invoiceNumber": "INV-ATT-EMB-001",
+    "issueDate": "2026-11-02",
+    "dueDate": "2026-12-02",
+    "currency": "USD",
+    "note": "Thank you for your business",
+    "purchaseOrderNumber": "PO-4300022",
+    "seller": {
+      "name": "Gadgets R Us, Inc.",
+      "address": {
+        "lines": [
+          "24 Willie Mays Plz"
+        ],
+        "city": "San Francisco",
+        "postalCode": "94107",
+        "state": "CA",
+        "country": "US"
+      },
+      "contact": {
+        "name": "Accounts Receivable",
+        "email": "ar@gadgets.example"
+      }
+    },
+    "buyer": {
+      "name": "ACME Corp.",
+      "address": {
+        "lines": [
+          "1100 E 9th St."
+        ],
+        "city": "Cleveland",
+        "postalCode": "44114",
+        "state": "OH",
+        "country": "US"
+      },
+      "contact": {
+        "name": "E. Presley"
+      }
+    },
+    "payment": {
+      "meansCode": "31",
+      "paymentId": "INV-2026-0001",
+      "accountNumber": "1234567890123",
+      "routingNumber": "54321",
+      "terms": "Net 30"
+    },
+    "allowanceCharges": [
+      {
+        "isCharge": false,
+        "reason": "Returning customer's discount",
+        "amount": 100.0
+      },
+      {
+        "isCharge": true,
+        "reason": "Plastic bag",
+        "amount": 1.0
+      }
+    ],
+    "taxes": [
+      {
+        "categoryCode": "LT",
+        "amount": 25.5
+      }
+    ],
+    "lines": [
+      {
+        "quantity": 1,
+        "unitCode": "EA",
+        "unitPrice": 200.0,
+        "itemName": "Giant ballpoint pen",
+        "sellerItemId": "PEN-XL",
+        "allowanceCharges": [
+          {
+            "isCharge": false,
+            "reason": "March promotion",
+            "amount": 50.0
+          }
+        ]
+      },
+      {
+        "quantity": 100,
+        "unitCode": "EA",
+        "unitPrice": 1.0,
+        "itemName": "Jumbo paper sheets",
+        "itemDescription": "Jumbo paper sheets for use with matching giant ballpoint pen"
+      }
+    ],
+    "attachments": [
+      {
+        "id": "TIMESHEET-46",
+        "fileName": "timesheet-week-46.pdf",
+        "mimeType": "application/pdf",
+        "documentType": "Timesheet",
+        "description": "Signed timesheet for week 46",
+        "content": "JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoKMiAwIG9iago8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlL1BhZ2UvUGFyZW50IDIgMCBSL01lZGlhQm94WzAgMCA2MTIgNzkyXS9SZXNvdXJjZXM8PC9Gb250PDwvRjEgNCAwIFI+Pj4+L0NvbnRlbnRzIDUgMCBSPj4KZW5kb2JqCjQgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUvVHlwZTEvQmFzZUZvbnQvSGVsdmV0aWNhPj4KZW5kb2JqCjUgMCBvYmoKPDwvTGVuZ3RoIDEyMz4+c3RyZWFtCkJUIC9GMSAxNCBUZiA3MiA3NDAgVGQgKFRpbWVzaGVldCAtIHdlZWsgNDYpIFRqIDAgLTIyIFRkIChNb24gOGggIFR1ZSA3LjVoKSBUaiAwIC0yMiBUZCAoU2lnbmVkOiBFLiBQcmVzbGV5KSBUaiAwIC0yMiBUZCBFVAplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU0IDAwMDAwIG4gCjAwMDAwMDAxMDUgMDAwMDAgbiAKMDAwMDAwMDIxNyAwMDAwMCBuIAowMDAwMDAwMjgwIDAwMDAwIG4gCnRyYWlsZXIKPDwvU2l6ZSA2L1Jvb3QgMSAwIFI+PgpzdGFydHhyZWYKNDUxCiUlRU9GCg=="
+      },
+      {
+        "fileName": "hours.csv",
+        "mimeType": "text/csv",
+        "description": "Hours per day",
+        "content": "ZGF0ZSxob3Vycyx0YXNrCjIwMjYtMTEtMTcsOCxJbnN0YWxsYXRpb24KMjAyNi0xMS0xOCw3LjUsVGVzdGluZwo="
+      }
+    ]
+  },
+  "attachmentMode": "embedded"
+}

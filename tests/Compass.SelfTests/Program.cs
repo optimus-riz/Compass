@@ -14,6 +14,7 @@ using Compass.Api.Configuration;
 using Compass.Api.Dbna;
 using Compass.Api.Discovery;
 using Compass.Api.Services;
+using Compass.Api.Storage;
 using Compass.Api.Transport;
 using Compass.Api.Ubl;
 using Compass.Api.Xhe;
@@ -227,6 +228,169 @@ await Section("XHE envelope (Profile for XHE Envelope v1.0)", () =>
     try { XheSerializer.ParseXml(Encoding.UTF8.GetBytes("<!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><x>&e;</x>")); }
     catch (XmlException) { threw = true; }
     Check("DTDs / external entities are refused", threw);
+    return Task.CompletedTask;
+});
+
+// ---------------------------------------------------------------------------------------------
+await Section("Invoice attachments (Extended Invoice v1.0: embedded and envelope attachments)", () =>
+{
+    XNamespace cac = Ns.Cac, cbc = Ns.Cbc, xha = Ns.Xha, xhb = Ns.Xhb;
+    var service = new OutboundService(null!, options, NullLogger<OutboundService>.Instance);
+    var customer = new Customer { ParticipantId = seller.ToString() };
+    var pdf = Encoding.ASCII.GetBytes("%PDF-1.4\n% Compass test\n").Concat(Enumerable.Range(0, 256).Select(i => (byte)i)).ToArray();
+    const string csv = "date,hours\n2026-11-17,8\n";
+    string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+    AttachmentDto Pdf(bool invoiceCopy = false) => new()
+    {
+        FileName = invoiceCopy ? "INVOICE-10004.pdf" : "timesheet.pdf", MimeType = "application/pdf",
+        Content = Convert.ToBase64String(pdf), IsInvoiceCopy = invoiceCopy,
+        Description = invoiceCopy ? null : "Timesheet week 46", DocumentType = invoiceCopy ? null : "Timesheet"
+    };
+    AttachmentDto Csv() => new() { FileName = "hours.csv", MimeType = "text/csv", Content = B64(csv) };
+    SendInvoiceRequest Request(AttachmentMode? mode, params AttachmentDto[] files)
+    {
+        var invoice = SpecExampleInvoice();
+        invoice.Attachments = files.Length == 0 ? null : [.. files];
+        return new SendInvoiceRequest { ReceiverId = buyer.ToString(), Invoice = invoice, AttachmentMode = mode };
+    }
+    string[] Errors(SendInvoiceRequest r)
+    {
+        try { service.PrepareInvoice(customer, r); return []; }
+        catch (OutboundValidationException ex) { return [.. ex.Errors.SelectMany(e => e.Value.Select(v => $"{e.Key}: {v}"))]; }
+    }
+    XheEnvelope RoundTrip(PreparedInvoice p) => XheSerializer.Parse(XheSerializer.ParseXml(XheSerializer.ToUtf8Bytes(
+        XheSerializer.Create("out_att", DateTimeOffset.UtcNow, seller, buyer, p.Ubl.Root!, p.DocumentTypeId, DbnaConstants.NoProcess,
+            "Invoice", p.EnvelopeAttachments))));
+
+    var core = service.PrepareInvoice(customer, Request(AttachmentMode.Envelope));
+    Check("Without attachments a Core Invoice is sent (attachmentMode ignored)", core.Mode is null &&
+        core.DocumentTypeId == DbnaConstants.DocTypeCoreInvoice &&
+        core.Ubl.Root!.Element(cbc + "CustomizationID")!.Value == DbnaConstants.DocTypeCoreInvoice &&
+        !core.Ubl.Root.Elements(cac + "AdditionalDocumentReference").Any());
+
+    // ---- Embedded ----
+    var embedded = service.PrepareInvoice(customer, Request(null, Pdf(), Csv()));
+    var root = embedded.Ubl.Root!;
+    Check("Embedded is the default mode", embedded.Mode == AttachmentMode.Embedded);
+    Check("CustomizationID = Extended Invoice, embedded attachments", embedded.DocumentTypeId == DbnaConstants.DocTypeExtendedInvoiceEmbedded &&
+        root.Element(cbc + "CustomizationID")!.Value == DbnaConstants.DocTypeExtendedInvoiceEmbedded);
+    var references = root.Elements(cac + "AdditionalDocumentReference").ToList();
+    Check("One AdditionalDocumentReference per file", references.Count == 2, references.Count.ToString());
+    var order = root.Elements().Select(e => e.Name.LocalName).ToList();
+    Check("UBL order: after OrderReference, before AccountingSupplierParty",
+        order.IndexOf("AdditionalDocumentReference") > order.IndexOf("OrderReference") &&
+        order.LastIndexOf("AdditionalDocumentReference") < order.IndexOf("AccountingSupplierParty"), string.Join(",", order));
+    var childOrder = references[0].Elements().Select(e => e.Name.LocalName).ToArray();
+    Check("Reference children in UBL order (ID, DocumentType, DocumentDescription, Attachment)",
+        childOrder.SequenceEqual(["ID", "DocumentType", "DocumentDescription", "Attachment"]), string.Join(",", childOrder));
+    Check("ID defaults to the file name", references[0].Element(cbc + "ID")!.Value == "timesheet.pdf");
+    var binary = references[0].Element(cac + "Attachment")!.Element(cbc + "EmbeddedDocumentBinaryObject")!;
+    Check("EmbeddedDocumentBinaryObject has @mimeCode and @filename (both 1..1)",
+        binary.Attribute("mimeCode")?.Value == "application/pdf" && binary.Attribute("filename")?.Value == "timesheet.pdf");
+    Check("Embedded mode adds no envelope payloads", embedded.EnvelopeAttachments.Count == 0);
+    var embeddedXhe = RoundTrip(embedded);
+    Check("Envelope has only the invoice", embeddedXhe.Payloads.Count == 1);
+    var embeddedFound = Attachments.Find(embeddedXhe.Principal.XmlContent, embeddedXhe);
+    Check("Receiver finds both embedded files", embeddedFound.Count == 2 && embeddedFound.All(f => f.Source == "embedded"));
+    Check("Embedded PDF comes back byte for byte, with name and type", embeddedFound[0].Content!.SequenceEqual(pdf) &&
+        embeddedFound[0].FileName == "timesheet.pdf" && embeddedFound[0].MimeType == "application/pdf" &&
+        embeddedFound[0].DocumentType == "Timesheet");
+    Check("Embedded CSV comes back byte for byte", embeddedFound[1].Content!.SequenceEqual(Encoding.UTF8.GetBytes(csv)));
+    Check("Received Extended Invoice still reads as JSON", UblInvoiceReader.ReadInvoice(embeddedXhe.Principal.XmlContent!).Totals!.PayableAmount == 176.50m);
+    var dto = Attachments.ToDto(embeddedFound[0], "/api/v1/inbox/in_1/attachments");
+    Check("Listed without content, with size and download link", dto.Content is null && dto.Size == pdf.Length &&
+        dto.DownloadUrl == "/api/v1/inbox/in_1/attachments/1");
+
+    // ---- Validation ----
+    Check("A copy of the invoice cannot be embedded", Errors(Request(AttachmentMode.Embedded, Pdf(invoiceCopy: true))).Any(e => e.Contains("isInvoiceCopy")));
+    Check("A file over 10 MB is rejected", Errors(Request(null, new AttachmentDto
+    {
+        FileName = "big.pdf", MimeType = "application/pdf", Content = Convert.ToBase64String(new byte[Attachments.MaxFileBytes + 1])
+    })).Any(e => e.Contains("10 MB")));
+    Check("More than 25 MB in total is rejected", Errors(Request(null, [.. Enumerable.Range(1, 3).Select(i => new AttachmentDto
+    {
+        FileName = $"part{i}.pdf", MimeType = "application/pdf", Content = Convert.ToBase64String(new byte[9 * 1024 * 1024])
+    })])).Any(e => e.Contains("25 MB")));
+    Check("Invalid base64 is rejected", Errors(Request(null, new AttachmentDto { FileName = "a.pdf", MimeType = "application/pdf", Content = "not base64!" }))
+        .Any(e => e.Contains("base64")));
+    var nameAndType = Errors(Request(null, new AttachmentDto { FileName = "../a.pdf", MimeType = "pdf", Content = Convert.ToBase64String(pdf) }));
+    Check("A path in the file name and a bad MIME type are rejected", nameAndType.Any(e => e.Contains("fileName")) && nameAndType.Any(e => e.Contains("mimeType")),
+        string.Join(" | ", nameAndType));
+    Check("Two files with the same id are rejected", Errors(Request(null, Pdf(), Pdf())).Any(e => e.Contains("unique")));
+    Check("A data: URL is accepted as content", Errors(Request(null, new AttachmentDto
+    {
+        FileName = "logo.png", MimeType = "image/png", Content = "data:image/png;base64," + Convert.ToBase64String(pdf)
+    })).Length == 0);
+
+    // ---- Envelope ----
+    var envelope = service.PrepareInvoice(customer, Request(AttachmentMode.Envelope, Pdf(invoiceCopy: true), Pdf(), Csv()));
+    var envRoot = envelope.Ubl.Root!;
+    Check("A copy of the invoice is allowed with envelope", envelope.Attachments.Count == 3);
+    Check("CustomizationID = Extended Invoice, envelope attachments", envelope.DocumentTypeId == DbnaConstants.DocTypeExtendedInvoiceEnvelope &&
+        envRoot.Element(cbc + "CustomizationID")!.Value == DbnaConstants.DocTypeExtendedInvoiceEnvelope);
+    var envReferences = envRoot.Elements(cac + "AdditionalDocumentReference").ToList();
+    Check("Supporting files referenced without content; the invoice copy not referenced",
+        envReferences.Select(r => r.Element(cbc + "ID")!.Value).SequenceEqual(["timesheet.pdf", "hours.csv"]) &&
+        envReferences.All(r => r.Element(cac + "Attachment") is null));
+    Check("Reference names its envelope payload", envReferences[0].Element(cbc + "DocumentDescription")!.Value.Contains("payload 3"),
+        envReferences[0].Element(cbc + "DocumentDescription")!.Value);
+    var xheDoc = XheSerializer.Create("out_env", DateTimeOffset.UtcNow, seller, buyer, envRoot, envelope.DocumentTypeId, DbnaConstants.NoProcess,
+        "Invoice", envelope.EnvelopeAttachments);
+    var payloads = xheDoc.Root!.Element(xha + "Payloads")!.Elements(xha + "Payload").ToList();
+    Check("Invoice plus 3 payloads, IDs 1 to 4", payloads.Select(p => p.Element(xhb + "ID")!.Value).SequenceEqual(["1", "2", "3", "4"]));
+    var p2 = payloads[1];
+    Check("Attachment payload: MIME ContentTypeCode, file name in Description, not encrypted",
+        p2.Element(xhb + "ContentTypeCode")?.Value == "application/pdf" && p2.Element(xhb + "ContentTypeCode")?.Attribute("listID")?.Value == "MIME" &&
+        p2.Element(xhb + "Description")?.Value == "INVOICE-10004.pdf" && p2.Element(xhb + "InstanceEncryptionIndicator")?.Value == "false");
+    Check("No CustomizationID / ProfileID on attachment payloads (no business profile)",
+        p2.Element(xhb + "CustomizationID") is null && p2.Element(xhb + "ProfileID") is null);
+    var payloadOrder = p2.Elements().Select(e => e.Name.LocalName).ToArray();
+    Check("Payload children in XHE schema order", payloadOrder.SequenceEqual(["ID", "Description", "ContentTypeCode", "InstanceEncryptionIndicator", "PayloadContent"]),
+        string.Join(",", payloadOrder));
+    Check("Binary payload is base64; CSV payload is plain text", p2.Element(xha + "PayloadContent")!.Value == Convert.ToBase64String(pdf) &&
+        payloads[3].Element(xha + "PayloadContent")!.Value == csv);
+    var envParsed = XheSerializer.Parse(XheSerializer.ParseXml(XheSerializer.ToUtf8Bytes(xheDoc)));
+    Check("Principal payload is still the invoice", envParsed.Principal.XmlContent!.Name.LocalName == "Invoice" &&
+        envParsed.Principal.DocumentTypeId == DbnaConstants.DocTypeExtendedInvoiceEnvelope);
+    var envFound = Attachments.Find(envParsed.Principal.XmlContent, envParsed);
+    Check("Receiver finds the 3 envelope files", envFound.Count == 3 && envFound.All(f => f.Source == "envelope"), envFound.Count.ToString());
+    Check("Invoice PDF comes back byte for byte, with its name", envFound[0].Content!.SequenceEqual(pdf) && envFound[0].FileName == "INVOICE-10004.pdf" &&
+        envFound[0].MimeType == "application/pdf");
+    Check("CSV comes back byte for byte, with its name", envFound[2].Content!.SequenceEqual(Encoding.UTF8.GetBytes(csv)) && envFound[2].FileName == "hours.csv");
+
+    const string plainXml = "<list><item>1</item></list>";
+    var withXml = service.PrepareInvoice(customer, Request(AttachmentMode.Envelope,
+        new AttachmentDto { FileName = "packing-list.xml", MimeType = "application/xml", Content = B64("<p:list xmlns:p=\"urn:example:packing\"><p:item>1</p:item></p:list>") },
+        new AttachmentDto { FileName = "plain.xml", MimeType = "application/xml", Content = B64(plainXml) }));
+    var xmlPayloads = XheSerializer.Create("out_xml", DateTimeOffset.UtcNow, seller, buyer, withXml.Ubl.Root!, withXml.DocumentTypeId,
+        DbnaConstants.NoProcess, "Invoice", withXml.EnvelopeAttachments).Root!.Element(xha + "Payloads")!.Elements(xha + "Payload").ToList();
+    Check("XML with a namespace is included as XML (one apex element)",
+        xmlPayloads[1].Element(xha + "PayloadContent")!.Elements().Single().Name == XName.Get("list", "urn:example:packing"));
+    Check("XML without a namespace is included as text (the XHE XSD only allows elements of another namespace)",
+        !xmlPayloads[2].Element(xha + "PayloadContent")!.Elements().Any() && xmlPayloads[2].Element(xha + "PayloadContent")!.Value == plainXml);
+    var xmlFound = Attachments.Find(null, RoundTrip(withXml));
+    Check("Both XML attachments come back as XML files", xmlFound.Count == 2 && xmlFound[0].FileName == "packing-list.xml" &&
+        XheSerializer.ParseXml(xmlFound[0].Content!).Root!.Name.LocalName == "list" &&
+        Encoding.UTF8.GetString(xmlFound[1].Content!) == plainXml);
+    Check("Malformed XML attachment is rejected with envelope", Errors(Request(AttachmentMode.Envelope,
+        new AttachmentDto { FileName = "bad.xml", MimeType = "application/xml", Content = B64("<list>") })).Any(e => e.Contains("well-formed")));
+    Check("Malformed XML attachment is fine embedded (sent as base64)", Errors(Request(AttachmentMode.Embedded,
+        new AttachmentDto { FileName = "bad.xml", MimeType = "application/xml", Content = B64("<list>") })).Length == 0);
+
+    // COMPASS_SAMPLE_DIR=<folder>: also write the generated documents, e.g. to check them against the UBL 2.3 / XHE XSDs.
+    if (Environment.GetEnvironmentVariable("COMPASS_SAMPLE_DIR") is { Length: > 0 } dir)
+    {
+        Directory.CreateDirectory(dir);
+        void Save(string name, XDocument d) => File.WriteAllBytes(Path.Combine(dir, name), XheSerializer.ToUtf8Bytes(d));
+        Save("embedded.ubl.xml", embedded.Ubl);
+        Save("embedded.xhe.xml", XheSerializer.Create("out_emb", DateTimeOffset.UtcNow, seller, buyer, embedded.Ubl.Root!,
+            embedded.DocumentTypeId, DbnaConstants.NoProcess, "Invoice", embedded.EnvelopeAttachments));
+        Save("envelope.ubl.xml", envelope.Ubl);
+        Save("envelope.xhe.xml", xheDoc);
+        Save("envelope-xml.xhe.xml", XheSerializer.Create("out_xml", DateTimeOffset.UtcNow, seller, buyer, withXml.Ubl.Root!,
+            withXml.DocumentTypeId, DbnaConstants.NoProcess, "Invoice", withXml.EnvelopeAttachments));
+        Console.WriteLine($"  (sample documents written to {dir})");
+    }
     return Task.CompletedTask;
 });
 

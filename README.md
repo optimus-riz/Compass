@@ -108,6 +108,7 @@ Every call except `/health` and `/` needs one of these headers:
 | POST | `/api/v1/documents?receiverId=…` | Send a ready-made UBL document (for example a Core Credit Note) unchanged. Body: XML. |
 | GET | `/api/v1/outbound[/{id}]` | Status of sent messages: `Queued → Sending → Sent`, or `Retrying` / `Failed`. |
 | GET | `/api/v1/outbound/{id}/ubl` and `/xhe` | The exact documents that were sent. |
+| GET | `/api/v1/outbound/{id}/attachments[/{n}]` | The files sent with an invoice; `/{n}` downloads one. |
 | POST | `/api/v1/outbound/{id}/retry` | Try a failed message again. |
 
 Minimal invoice (the full example is `samples/send-invoice.json`):
@@ -131,6 +132,36 @@ You don't send the seller's identifier: Compass fills in the customer's own Part
 buyer's identifier defaults to `receiverId`. Line amounts, allowances and charges, taxes given as a
 `percent`, and all totals are computed for you.
 
+#### Attachments (Extended Invoice)
+
+Add `invoice.attachments` to send files with the invoice. Compass then sends a DBNAlliance
+**Extended Invoice** instead of a Core Invoice. `attachmentMode` decides where the files go:
+
+| `attachmentMode` | Where the files go | Document type sent | Use for |
+|---|---|---|---|
+| `embedded` (default) | Inside the invoice XML (`cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject`) | `…##DBNAlliance-1.0-data-Extended-embeddedattachments` | Supporting documents: timesheets, proof of delivery, contracts |
+| `envelope` | Extra payloads 2, 3, … of the XHE envelope, after the invoice | `…##DBNAlliance-1.0-data-Extended-envelopeattachments` | A **PDF copy of the invoice** (`"isInvoiceCopy": true`), plus supporting documents |
+
+```json
+"attachmentMode": "embedded",
+"invoice": {
+  "...": "...",
+  "attachments": [
+    { "fileName": "timesheet-week-46.pdf", "mimeType": "application/pdf", "content": "<base64>",
+      "id": "TIMESHEET-46", "documentType": "Timesheet", "description": "Signed timesheet for week 46" }
+  ]
+}
+```
+
+- **Rules.** `fileName`, `mimeType` and `content` (base64; a `data:` URL also works) are required.
+  The limits are 10 MB per file, 25 MB per invoice and 20 files. The Extended Invoice profile forbids an image of
+  the invoice inside the invoice, so `isInvoiceCopy` needs `envelope`. In the envelope, XML files with a namespace
+  are included as XML, text (`text/*`, JSON, XML without a namespace) as text, and everything else as base64.
+- **The receiver must accept the type.** Check with `GET /api/v1/lookup/{participantId}`. If the receiver
+  didn't register the Extended type, the message fails at once with "does not accept document type".
+- **Examples.** `samples/send-invoice-embedded-attachments.json` and `samples/send-invoice-envelope-attachments.json`,
+  and the "Invoice attachments" folder in the Postman collection.
+
 ### Receiving
 
 | Method | Path | Purpose |
@@ -139,6 +170,8 @@ buyer's identifier defaults to `receiverId`. Line amounts, allowances and charge
 | GET | `/api/v1/inbox[?status=Received]` | Pull alternative to webhooks. |
 | GET | `/api/v1/inbox/{id}/invoice` | A received invoice as Compass JSON (same shape as for sending). |
 | GET | `/api/v1/inbox/{id}/ubl` and `/xhe` | The original documents. |
+| GET | `/api/v1/inbox/{id}/attachments` | Files received with an invoice (embedded and envelope), with `downloadUrl`, `size` and `source`. |
+| GET | `/api/v1/inbox/{id}/attachments/{n}` | Download one received file, with its own name and MIME type. |
 | POST | `/api/v1/inbox/{id}/ack` | Mark as processed and send a DBNAlliance **Receipt Acknowledgement** to the sender. |
 | PUT | `/api/v1/me/webhook` | Set or rotate the webhook URL and secret. `POST /api/v1/me/webhook/test` sends a test event. |
 
@@ -152,12 +185,15 @@ An `invoice.received` event looks like this:
     "senderId": "US:EIN::224466889", "receiverId": "GLN::9977554433221",
     "documentTypeId": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##DBNAlliance-1.0-data-Core",
     "documentNumber": "INV-2026-0001",
-    "invoice": { "...": "same JSON shape as for sending, including totals" },
+    "invoice": { "...": "same JSON shape as for sending, including totals and attachments (without content)" },
     "ublBase64": "PD94bWwg…",
-    "links": { "ubl": "/api/v1/inbox/in_…/ubl", "acknowledge": "/api/v1/inbox/in_…/ack" }
+    "links": { "ubl": "/api/v1/inbox/in_…/ubl", "attachments": "/api/v1/inbox/in_…/attachments", "acknowledge": "/api/v1/inbox/in_…/ack" }
   }
 }
 ```
+
+Webhooks never carry the files themselves. `ublBase64` is left out when the UBL is over 1 MB, for example because
+of embedded files. Use the links instead.
 
 Each webhook request carries `X-Compass-Event`, `X-Compass-Delivery` and
 `X-Compass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`. Verify it like this:
@@ -257,10 +293,20 @@ samples/send-invoice.json  The Core Invoice example from the spec, as Compass JS
 - **SMP signatures** are checked with .NET `SignedXml`. OASIS SMP 2.0 signs with Canonical XML 1.1,
   which .NET does not ship. Compass maps it to Canonical XML 1.0, which gives identical output for SMP
   documents because they contain no `xml:id` or `xml:base` attributes. The self tests check this.
-- **Not covered yet:** XHE payload encryption (optional in the spec; encrypted payloads are passed
-  through to the customer as-is), Extended Invoice and Remittance Advice mapping (they can be sent as
-  raw UBL through `/documents`), and hosting your own SMP (Compass uses the DBNAlliance registration
-  API instead).
+- **Not covered yet:**
+  - XHE payload encryption. It's optional in the spec, and encrypted payloads are passed through to the
+    customer as-is.
+  - Remittance Advice mapping. It can be sent as raw UBL through `/documents`.
+  - Extended Invoice fields beyond the Core ones. Compass writes the Core fields plus attachments.
+  - Hosting your own SMP. Compass uses the DBNAlliance registration API instead.
+- **Receiving attachments needs registration.** Compass reads both attachment types. Partners only send
+  them once the two Extended types are in `Compass:Registration:DocumentTypes` (the list replaces the
+  defaults, so include the defaults) and the customer is registered again.
+- **Envelope attachments vs. the published XHE schematron.** The XHE profile (sections 5.3 and 6) allows
+  attachment payloads with any IANA MIME type and without CustomizationID/ProfileID. The published
+  `DBNA_XHE.sch` asserts `application/xml`, CustomizationID and ProfileID on *every* payload. The profile
+  states that its text wins over supporting artefacts, so Compass follows the profile. Confirm with the
+  first live envelope test.
 - **Points to confirm during onboarding:**
   - The format of the `CN` in DBNAlliance AP certificates. The bridge passes it on as the sending
     Access Point's identifier for MLRs.

@@ -31,15 +31,25 @@ public sealed record XheEnvelope(
 
 public sealed class XheException(string message) : Exception(message);
 
+/// <summary>
+/// An additional payload (an attachment) written after the principal business document. The XHE profile has no
+/// file name field, so the file name goes into Payload/Description.
+/// </summary>
+public sealed record XheAttachmentPayload(string FileName, string MimeType, byte[] Content);
+
 public static class XheSerializer
 {
     private static readonly XNamespace X = Ns.Xhe;
     private static readonly XNamespace Xha = Ns.Xha;
     private static readonly XNamespace Xhb = Ns.Xhb;
 
-    /// <summary>Creates an envelope with a single, unencrypted XML business document as principal payload.</summary>
+    /// <summary>
+    /// Creates an envelope with an unencrypted XML business document as principal payload (ID 1) and, optionally,
+    /// attachments as further payloads (ID 2, 3, ...; XHE profile section 5.3).
+    /// </summary>
     public static XDocument Create(string headerId, DateTimeOffset createdAt, ParticipantIdentifier from,
-        ParticipantIdentifier to, XElement businessDocument, string documentTypeId, string? processId, string? description)
+        ParticipantIdentifier to, XElement businessDocument, string documentTypeId, string? processId, string? description,
+        IReadOnlyList<XheAttachmentPayload>? attachments = null)
     {
         var root = new XElement(X + "XHE",
             new XAttribute(XNamespace.Xmlns + "xha", Ns.Xha),
@@ -60,8 +70,35 @@ public static class XheSerializer
                     new XElement(Xhb + "CustomizationID", new XAttribute("schemeID", DbnaConstants.DocIdSchemeQns), documentTypeId),
                     processId is null ? null : new XElement(Xhb + "ProfileID", processId),
                     new XElement(Xhb + "InstanceEncryptionIndicator", "false"),
-                    new XElement(Xha + "PayloadContent", new XElement(businessDocument)))));
+                    new XElement(Xha + "PayloadContent", new XElement(businessDocument))),
+                (attachments ?? []).Select((a, i) => AttachmentPayload(i + 2, a))));
         return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+    }
+
+    /// <summary>
+    /// XHE profile, payload table: ContentTypeCode is the IANA MIME type; CustomizationID and ProfileID are only used
+    /// when the payload has a DBNAlliance business document profile (attachments have none). PayloadContent holds XML
+    /// as XML, entirely textual content as text, and anything else base64 encoded.
+    /// </summary>
+    private static XElement AttachmentPayload(int id, XheAttachmentPayload a)
+    {
+        object content;
+        // PayloadContent only accepts elements from another namespace (XHE 1.0 XSD: ##other). XML without a namespace
+        // (or in the XHE namespace) would break schema validation of the envelope, so it is sent as (escaped) text.
+        var xmlRoot = Compass.Api.Ubl.Attachments.IsXmlMimeType(a.MimeType) ? ParseXml(a.Content).Root : null;
+        if (xmlRoot is not null && xmlRoot.Name.NamespaceName.Length > 0 && xmlRoot.Name.Namespace != Xha)
+            content = new XElement(xmlRoot);
+        else if (Compass.Api.Ubl.Attachments.IsTextualMimeType(a.MimeType))
+            content = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(a.Content);
+        else
+            content = Convert.ToBase64String(a.Content);
+
+        return new XElement(Xha + "Payload",
+            new XElement(Xhb + "ID", id.ToString(CultureInfo.InvariantCulture)),
+            new XElement(Xhb + "Description", a.FileName),
+            new XElement(Xhb + "ContentTypeCode", new XAttribute("listID", "MIME"), a.MimeType),
+            new XElement(Xhb + "InstanceEncryptionIndicator", "false"),
+            new XElement(Xha + "PayloadContent", content));
     }
 
     private static XElement PartyIdentification(ParticipantIdentifier id) =>

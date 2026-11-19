@@ -15,6 +15,14 @@ public sealed class SendInvoiceRequest
     public string ReceiverId { get; set; } = "";
 
     public InvoiceDto Invoice { get; set; } = new();
+
+    /// <summary>
+    /// How invoice.attachments are sent: "embedded" (default; inside the invoice XML, Extended Invoice with embedded
+    /// attachments) or "envelope" (as extra payloads of the XHE envelope, Extended Invoice with envelope attachments;
+    /// required for a PDF copy of the invoice). Ignored when the invoice has no attachments (a Core Invoice is sent).
+    /// The receiver must accept the resulting document type; check it with GET /api/v1/lookup/{participantId}.
+    /// </summary>
+    public AttachmentMode? AttachmentMode { get; set; }
 }
 
 public sealed class OutboundValidationException(string message, IDictionary<string, string[]>? errors = null) : Exception(message)
@@ -22,7 +30,17 @@ public sealed class OutboundValidationException(string message, IDictionary<stri
     public IDictionary<string, string[]> Errors { get; } = errors ?? new Dictionary<string, string[]>();
 }
 
-public sealed record PreparedInvoice(InvoiceDto Invoice, XDocument Ubl, ParticipantIdentifier Sender, ParticipantIdentifier Receiver);
+/// <summary>
+/// A validated invoice ready to be queued. DocumentTypeId is the Core Invoice, or an Extended Invoice type when the
+/// invoice has attachments; Mode says how those attachments are sent (null without attachments).
+/// </summary>
+public sealed record PreparedInvoice(InvoiceDto Invoice, XDocument Ubl, ParticipantIdentifier Sender, ParticipantIdentifier Receiver,
+    string DocumentTypeId, IReadOnlyList<PreparedAttachment> Attachments, AttachmentMode? Mode)
+{
+    /// <summary>Files to add to the XHE envelope as payloads 2, 3, ... (envelope mode only).</summary>
+    public IReadOnlyList<XheAttachmentPayload> EnvelopeAttachments =>
+        Mode == Compass.Api.Ubl.AttachmentMode.Envelope ? Compass.Api.Ubl.Attachments.EnvelopePayloads(Attachments) : [];
+}
 
 /// <summary>Turns customer requests into queued outbound DBNAlliance messages (UBL inside an XHE envelope).</summary>
 public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions> options, ILogger<OutboundService> logger)
@@ -43,6 +61,16 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
             });
 
         var errors = InvoiceCalculator.Validate(invoice);
+        var hasAttachments = invoice.Attachments is { Count: > 0 };
+        var mode = hasAttachments ? request.AttachmentMode ?? AttachmentMode.Embedded : (AttachmentMode?)null;
+        var attachmentErrors = new Dictionary<string, List<string>>();
+        var attachments = Attachments.Prepare(invoice.Attachments, mode ?? AttachmentMode.Embedded, (field, message) =>
+        {
+            if (!attachmentErrors.TryGetValue(field, out var list)) attachmentErrors[field] = list = [];
+            list.Add(message);
+        });
+        foreach (var (field, messages) in attachmentErrors)
+            errors[field] = errors.TryGetValue(field, out var existing) ? [.. existing, .. messages] : [.. messages];
         if (errors.Count > 0) throw new OutboundValidationException("The invoice is not valid.", errors);
 
         invoice.IssueDate ??= DateOnly.FromDateTime(DateTime.UtcNow);
@@ -52,8 +80,10 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
         if (invoice.Totals!.PayableAmount < 0)
             throw new OutboundValidationException("The payable amount is negative; send a credit note instead.");
 
-        var ubl = UblInvoiceWriter.Write(invoice, sender, receiver);
-        return new PreparedInvoice(invoice, ubl, sender, receiver);
+        var documentTypeId = mode is { } m ? Attachments.DocumentTypeFor(m) : DbnaConstants.DocTypeCoreInvoice;
+        var ubl = UblInvoiceWriter.Write(invoice, sender, receiver, documentTypeId,
+            mode is { } m2 ? Attachments.DocumentReferences(attachments, m2) : null);
+        return new PreparedInvoice(invoice, ubl, sender, receiver, documentTypeId, attachments, mode);
     }
 
     public async Task<(OutboundMessage Message, bool Duplicate)> SendInvoiceAsync(Customer customer, SendInvoiceRequest request,
@@ -62,8 +92,8 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
         if (await FindIdempotentAsync(customer, idempotencyKey) is { } existing) return (existing, true);
         var prepared = PrepareInvoice(customer, request);
         var message = await QueueAsync(customer.Id, "invoice", prepared.Sender, prepared.Receiver,
-            DbnaConstants.DocTypeCoreInvoice, DbnaConstants.NoProcess, prepared.Ubl.Root!, prepared.Invoice.InvoiceNumber,
-            idempotencyKey, inReplyTo: null, description: $"Invoice {prepared.Invoice.InvoiceNumber}");
+            prepared.DocumentTypeId, DbnaConstants.NoProcess, prepared.Ubl.Root!, prepared.Invoice.InvoiceNumber,
+            idempotencyKey, inReplyTo: null, description: $"Invoice {prepared.Invoice.InvoiceNumber}", prepared.EnvelopeAttachments);
         return (message, false);
     }
 
@@ -119,7 +149,7 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
 
     private async Task<OutboundMessage> QueueAsync(string customerId, string kind, ParticipantIdentifier sender,
         ParticipantIdentifier receiver, string documentTypeId, string processId, XElement document, string documentNumber,
-        string? idempotencyKey, string? inReplyTo, string description)
+        string? idempotencyKey, string? inReplyTo, string description, IReadOnlyList<XheAttachmentPayload>? attachments = null)
     {
         var message = new OutboundMessage
         {
@@ -137,7 +167,7 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
         message.XheHeaderId = message.Id;
 
         var xhe = XheSerializer.Create(message.XheHeaderId, DateTimeOffset.UtcNow, sender, receiver, document, documentTypeId,
-            processId, description);
+            processId, description, attachments);
         await store.SaveDocumentAsync($"{message.Id}.ubl.xml", XheSerializer.ToUtf8Bytes(new XDocument(new XDeclaration("1.0", "UTF-8", null), document)));
         await store.SaveDocumentAsync($"{message.Id}.xhe.xml", XheSerializer.ToUtf8Bytes(xhe));
         await store.SaveOutboundAsync(message);
