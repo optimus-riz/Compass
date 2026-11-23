@@ -273,6 +273,49 @@ namespace Compass.Api.Storage.Sql.Migrations
                     b.ToTable("OutboundMessages", (string)null);
                 });
 
+            modelBuilder.Entity("Compass.Api.Storage.Partner", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("ApiKeyHash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(128)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
+                    b.Property<string>("ApiKeyPrefix")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("ContactEmail")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApiKeyHash")
+                        .IsUnique();
+
+                    b.HasIndex("CreatedAt");
+
+                    b.ToTable("Partners", (string)null);
+                });
+
             modelBuilder.Entity("Compass.Api.Storage.Sql.CustomerDocumentTypeRow", b =>
                 {
                     b.Property<string>("CustomerId")
@@ -338,6 +381,12 @@ namespace Compass.Api.Storage.Sql.Migrations
                         .HasColumnType("nvarchar(256)")
                         .UseCollation("Latin1_General_100_CI_AS");
 
+                    b.Property<string>("PartnerId")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
                     b.Property<DateTimeOffset?>("RegLastAttemptAt")
                         .HasColumnType("datetimeoffset");
 
@@ -369,6 +418,8 @@ namespace Compass.Api.Storage.Sql.Migrations
                     b.HasIndex("ParticipantId")
                         .IsUnique()
                         .HasFilter("[DeletedAt] IS NULL");
+
+                    b.HasIndex("PartnerId", "CreatedAt");
 
                     b.ToTable("Customers", (string)null);
                 });
@@ -447,6 +498,14 @@ namespace Compass.Api.Storage.Sql.Migrations
                         .HasForeignKey("CustomerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Compass.Api.Storage.Sql.CustomerRow", b =>
+                {
+                    b.HasOne("Compass.Api.Storage.Partner", null)
+                        .WithMany()
+                        .HasForeignKey("PartnerId")
+                        .OnDelete(DeleteBehavior.NoAction);
                 });
 
             modelBuilder.Entity("Compass.Api.Storage.WebhookDelivery", b =>

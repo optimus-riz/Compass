@@ -1,0 +1,798 @@
+{
+  "info": {
+    "name": "Compass - Partner API",
+    "description": "How an application (a partner such as Optimus) uses Compass for its own customers.\n\n1. The admin creates the partner and gives it the partner key (once, over a safe channel).\n2. The partner creates its customers (merchant, buyer) with the partner key. Each customer gets its own API key, shown once.\n3. The merchant sends invoices with ITS OWN customer key; the buyer reads its inbox with its own key.\n\nA partner only ever sees its own customers (others answer 404). The partner key cannot send invoices or use the admin API.\n\nRun the folders in order: the test scripts store the keys and IDs in the collection variables. Change merchantParticipantId and buyerParticipantId if they already exist. Locally the admin key is the one in appsettings.Development.json. The keys stored in the variables are secrets: do not share an exported collection that contains them.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:5080"
+    },
+    {
+      "key": "adminKey",
+      "value": "dev-admin-key-change-me"
+    },
+    {
+      "key": "partnerId",
+      "value": ""
+    },
+    {
+      "key": "partnerKey",
+      "value": ""
+    },
+    {
+      "key": "merchantParticipantId",
+      "value": "US:EIN::710000001"
+    },
+    {
+      "key": "buyerParticipantId",
+      "value": "GLN::9900000000011"
+    },
+    {
+      "key": "merchantId",
+      "value": ""
+    },
+    {
+      "key": "merchantKey",
+      "value": ""
+    },
+    {
+      "key": "buyerId",
+      "value": ""
+    },
+    {
+      "key": "buyerKey",
+      "value": ""
+    },
+    {
+      "key": "outboundId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Admin: partners",
+      "item": [
+        {
+          "name": "Create partner",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners"
+              ]
+            },
+            "description": "Returns the partner key once. Give it to the partner; Compass keeps only its hash.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Optimus\",\n  \"contactEmail\": \"it@optimus.example\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201', () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.collectionVariables.set('partnerId', r.partner.id);",
+                  "pm.collectionVariables.set('partnerKey', r.partnerKey); // shown once"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List partners",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get partner",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update partner",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contactEmail\": \"support@optimus.example\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Disable partner",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}"
+              ]
+            },
+            "description": "The partner key stops working. The partner's customers keep sending and receiving with their own keys.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"active\": false\n}"
+            }
+          }
+        },
+        {
+          "name": "Enable partner",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"active\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Rotate partner key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/rotate-key",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}",
+                "rotate-key"
+              ]
+            },
+            "description": "The old key stops working immediately."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('partnerKey', pm.response.json().partnerKey);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customers of this partner",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/customers?partnerId={{partnerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "customers"
+              ],
+              "query": [
+                {
+                  "key": "partnerId",
+                  "value": "{{partnerId}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Audit log of this partner",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Admin-Key",
+                "value": "{{adminKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/audit?targetId={{partnerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "audit"
+              ],
+              "query": [
+                {
+                  "key": "targetId",
+                  "value": "{{partnerId}}"
+                }
+              ]
+            },
+            "description": "SQL Server storage only. Use actorId={{partnerId}} to see everything the partner did."
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Partner: customers",
+      "item": [
+        {
+          "name": "Who am I",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create merchant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Merchant M\",\n  \"participantId\": \"{{merchantParticipantId}}\",\n  \"contactEmail\": \"billing@merchant.example\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201', () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.collectionVariables.set('merchantId', r.customer.id);",
+                  "pm.collectionVariables.set('merchantKey', r.apiKey); // shown once"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create buyer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers"
+              ]
+            },
+            "description": "Set registerOnNetwork to true to also register the buyer in the SML/SMP so other Access Points can send to it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Buyer B\",\n  \"participantId\": \"{{buyerParticipantId}}\",\n  \"registerOnNetwork\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201', () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.collectionVariables.set('buyerId', r.customer.id);",
+                  "pm.collectionVariables.set('buyerKey', r.apiKey); // shown once"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List my customers",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get customer",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers/{{buyerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers",
+                "{{buyerId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update customer",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers/{{buyerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers",
+                "{{buyerId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contactEmail\": \"ap@buyer.example\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Register customer on the network",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers/{{buyerId}}/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers",
+                "{{buyerId}}",
+                "register"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Rotate customer key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers/{{buyerId}}/rotate-key",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers",
+                "{{buyerId}}",
+                "rotate-key"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('buyerKey', pm.response.json().apiKey);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Lookup a participant",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/lookup/{{buyerParticipantId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "lookup",
+                "{{buyerParticipantId}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Customers: send and receive with their own keys",
+      "item": [
+        {
+          "name": "Merchant sends an invoice to the buyer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{merchantKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/invoices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "invoices"
+              ]
+            },
+            "description": "Same request format as samples/send-invoice.json. Uses the MERCHANT's customer key, not the partner key.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"receiverId\": \"{{buyerParticipantId}}\",\n  \"invoice\": {\n    \"invoiceNumber\": \"PARTNER-1\",\n    \"issueDate\": \"2026-11-02\",\n    \"dueDate\": \"2026-12-02\",\n    \"currency\": \"USD\",\n    \"note\": \"Thank you for your business\",\n    \"purchaseOrderNumber\": \"PO-4300022\",\n    \"seller\": {\n      \"name\": \"Merchant M\",\n      \"address\": {\n        \"lines\": [\n          \"24 Willie Mays Plz\"\n        ],\n        \"city\": \"San Francisco\",\n        \"postalCode\": \"94107\",\n        \"state\": \"CA\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"Accounts Receivable\",\n        \"email\": \"ar@gadgets.example\"\n      }\n    },\n    \"buyer\": {\n      \"name\": \"Buyer B\",\n      \"address\": {\n        \"lines\": [\n          \"1100 E 9th St.\"\n        ],\n        \"city\": \"Cleveland\",\n        \"postalCode\": \"44114\",\n        \"state\": \"OH\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"E. Presley\"\n      }\n    },\n    \"payment\": {\n      \"meansCode\": \"31\",\n      \"paymentId\": \"PARTNER-1\",\n      \"accountNumber\": \"1234567890123\",\n      \"routingNumber\": \"54321\",\n      \"terms\": \"Net 30\"\n    },\n    \"allowanceCharges\": [\n      {\n        \"isCharge\": false,\n        \"reason\": \"Returning customer's discount\",\n        \"amount\": 100.0\n      },\n      {\n        \"isCharge\": true,\n        \"reason\": \"Plastic bag\",\n        \"amount\": 1.0\n      }\n    ],\n    \"taxes\": [\n      {\n        \"categoryCode\": \"LT\",\n        \"amount\": 25.5\n      }\n    ],\n    \"lines\": [\n      {\n        \"quantity\": 1,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 200.0,\n        \"itemName\": \"Giant ballpoint pen\",\n        \"sellerItemId\": \"PEN-XL\",\n        \"allowanceCharges\": [\n          {\n            \"isCharge\": false,\n            \"reason\": \"March promotion\",\n            \"amount\": 50.0\n          }\n        ]\n      },\n      {\n        \"quantity\": 100,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 1.0,\n        \"itemName\": \"Jumbo paper sheets\",\n        \"itemDescription\": \"Jumbo paper sheets for use with matching giant ballpoint pen\"\n      }\n    ]\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('202', () => pm.response.to.have.status(202));",
+                  "pm.collectionVariables.set('outboundId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Merchant checks the status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{merchantKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/outbound/{{outboundId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "outbound",
+                "{{outboundId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Buyer reads its inbox",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{buyerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/inbox",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "inbox"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Clean up",
+      "item": [
+        {
+          "name": "Delete buyer",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers/{{buyerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers",
+                "{{buyerId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete merchant",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Partner-Key",
+                "value": "{{partnerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/partner/customers/{{merchantId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "partner",
+                "customers",
+                "{{merchantId}}"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

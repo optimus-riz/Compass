@@ -12,9 +12,16 @@ public interface ICompassStore
     Task<Customer?> GetCustomerAsync(string id);
     Task<Customer?> FindCustomerByApiKeyHashAsync(string apiKeyHash);
     Task<Customer?> FindCustomerByParticipantAsync(string participantId);
-    Task<IReadOnlyList<Customer>> ListCustomersAsync();
+    /// <summary>Oldest first. With a partner ID: only that partner's customers.</summary>
+    Task<IReadOnlyList<Customer>> ListCustomersAsync(string? partnerId = null);
     Task SaveCustomerAsync(Customer customer);
     Task DeleteCustomerAsync(string id);
+
+    // Partners (no delete: a partner is disabled instead)
+    Task<Partner?> GetPartnerAsync(string id);
+    Task<Partner?> FindPartnerByApiKeyHashAsync(string apiKeyHash);
+    Task<IReadOnlyList<Partner>> ListPartnersAsync();
+    Task SavePartnerAsync(Partner partner);
 
     // Outbound
     Task<OutboundMessage?> GetOutboundAsync(string id);

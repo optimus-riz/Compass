@@ -6,7 +6,7 @@ using Compass.Api.Storage;
 namespace Compass.Api.Services;
 
 /// <summary>
-/// Records audit entries for the current request: the actor (admin key or customer API key) and the caller's
+/// Records audit entries for the current request: the actor (admin key, partner key or customer API key) and the caller's
 /// IP address come from the request. Call it after the change is saved. If the entry cannot be written the
 /// error is logged and the request still succeeds: the change has already happened, and failing the request
 /// would make the caller repeat it (for example create the customer twice).
@@ -52,6 +52,7 @@ public sealed class AuditTrail(IAuditLog log, IHttpContextAccessor http, ILogger
     private static (string Type, string Id) Actor(ClaimsPrincipal? user)
     {
         if (user?.IsInRole(Roles.Admin) == true) return (AuditActors.Admin, "admin");
+        if (user?.IsInRole(Roles.Partner) == true) return (AuditActors.Partner, user.PartnerId());
         if (user?.IsInRole(Roles.Customer) == true) return (AuditActors.Customer, user.CustomerId());
         return (AuditActors.System, "compass");
     }
@@ -69,6 +70,14 @@ public sealed class AuditTrail(IAuditLog log, IHttpContextAccessor http, ILogger
         }
         return changes.Count == 0 ? null : changes;
     }
+
+    /// <summary>The partner settings that are audited when they change (no secrets).</summary>
+    public static Dictionary<string, object?> Snapshot(Partner p) => new()
+    {
+        ["name"] = p.Name,
+        ["contactEmail"] = p.ContactEmail,
+        ["active"] = p.Active
+    };
 
     /// <summary>The customer settings that are audited when they change (no secrets).</summary>
     public static Dictionary<string, object?> Snapshot(Customer c) => new()

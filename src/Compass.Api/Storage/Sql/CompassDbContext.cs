@@ -17,6 +17,7 @@ public sealed class CompassDbContext(DbContextOptions<CompassDbContext> options)
     /// <summary>Case-insensitive comparison: DBNAlliance participant identifiers are case-insensitive.</summary>
     internal const string IgnoreCaseCollation = "Latin1_General_100_CI_AS";
 
+    public DbSet<Partner> Partners => Set<Partner>();
     public DbSet<CustomerRow> Customers => Set<CustomerRow>();
     public DbSet<CustomerDocumentTypeRow> CustomerDocumentTypes => Set<CustomerDocumentTypeRow>();
     public DbSet<OutboundMessage> OutboundMessages => Set<OutboundMessage>();
@@ -26,11 +27,24 @@ public sealed class CompassDbContext(DbContextOptions<CompassDbContext> options)
 
     protected override void OnModelCreating(ModelBuilder b)
     {
+        b.Entity<Partner>(e =>
+        {
+            e.ToTable("Partners");
+            e.HasKey(p => p.Id);
+            Id(e.Property(p => p.Id));
+            e.Property(p => p.Name).IsRequired();
+            e.Property(p => p.ApiKeyHash).HasMaxLength(128).IsUnicode(false).UseCollation(ExactCollation).IsRequired();
+            e.Property(p => p.ApiKeyPrefix).HasMaxLength(64).IsRequired();
+            e.HasIndex(p => p.ApiKeyHash).IsUnique();
+            e.HasIndex(p => p.CreatedAt);
+        });
+
         b.Entity<CustomerRow>(e =>
         {
             e.ToTable("Customers");
             e.HasKey(c => c.Id);
             Id(e.Property(c => c.Id));
+            Id(e.Property(c => c.PartnerId));
             e.Property(c => c.Name).IsRequired();
             e.Property(c => c.ParticipantId).HasMaxLength(256).UseCollation(IgnoreCaseCollation).IsRequired();
             e.Property(c => c.ApiKeyHash).HasMaxLength(128).IsUnicode(false).UseCollation(ExactCollation).IsRequired();
@@ -41,7 +55,9 @@ public sealed class CompassDbContext(DbContextOptions<CompassDbContext> options)
             // One live customer per participant; a deleted customer's participant can be onboarded again.
             e.HasIndex(c => c.ParticipantId).IsUnique().HasFilter("[DeletedAt] IS NULL");
             e.HasIndex(c => c.CreatedAt);
+            e.HasIndex(c => new { c.PartnerId, c.CreatedAt });
 
+            e.HasOne<Partner>().WithMany().HasForeignKey(c => c.PartnerId).OnDelete(DeleteBehavior.NoAction);
             e.HasMany(c => c.DocumentTypes).WithOne().HasForeignKey(d => d.CustomerId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -148,6 +164,7 @@ public sealed class CustomerRow
     public string Name { get; set; } = "";
     public string ParticipantId { get; set; } = "";
     public string? ContactEmail { get; set; }
+    public string? PartnerId { get; set; }
     public string ApiKeyHash { get; set; } = "";
     public string ApiKeyPrefix { get; set; } = "";
     public string? WebhookUrl { get; set; }

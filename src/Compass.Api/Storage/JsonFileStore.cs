@@ -22,6 +22,7 @@ public sealed class JsonFileStore : ICompassStore
     private readonly DocumentFiles _documents;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, Customer> _customers;
+    private readonly Dictionary<string, Partner> _partners;
     private readonly Dictionary<string, OutboundMessage> _outbound;
     private readonly Dictionary<string, InboundMessage> _inbound;
     private readonly Dictionary<string, WebhookDelivery> _webhooks;
@@ -31,6 +32,7 @@ public sealed class JsonFileStore : ICompassStore
         _dir = Path.GetFullPath(options.Value.DataDirectory);
         _documents = new DocumentFiles(_dir);
         _customers = Load<Customer>("customers.json", c => c.Id);
+        _partners = Load<Partner>("partners.json", p => p.Id);
         _outbound = Load<OutboundMessage>("outbound.json", m => m.Id);
         _inbound = Load<InboundMessage>("inbound.json", m => m.Id);
         _webhooks = Load<WebhookDelivery>("webhooks.json", w => w.Id);
@@ -79,14 +81,29 @@ public sealed class JsonFileStore : ICompassStore
         Read(() => _customers.Values.FirstOrDefault(c => string.Equals(c.ParticipantId, participantId, StringComparison.OrdinalIgnoreCase))
             is { } c ? Clone(c) : null);
 
-    public Task<IReadOnlyList<Customer>> ListCustomersAsync() =>
-        Read<IReadOnlyList<Customer>>(() => _customers.Values.OrderBy(c => c.CreatedAt).Select(Clone).ToList());
+    public Task<IReadOnlyList<Customer>> ListCustomersAsync(string? partnerId = null) =>
+        Read<IReadOnlyList<Customer>>(() => _customers.Values
+            .Where(c => partnerId is null || c.PartnerId == partnerId)
+            .OrderBy(c => c.CreatedAt).Select(Clone).ToList());
 
     public Task SaveCustomerAsync(Customer customer) =>
         Write(() => { _customers[customer.Id] = Clone(customer); Persist("customers.json", _customers); });
 
     public Task DeleteCustomerAsync(string id) =>
         Write(() => { if (_customers.Remove(id)) Persist("customers.json", _customers); });
+
+    // ---- Partners ----
+    public Task<Partner?> GetPartnerAsync(string id) =>
+        Read(() => _partners.TryGetValue(id, out var p) ? Clone(p) : null);
+
+    public Task<Partner?> FindPartnerByApiKeyHashAsync(string apiKeyHash) =>
+        Read(() => _partners.Values.FirstOrDefault(p => p.ApiKeyHash == apiKeyHash) is { } p ? Clone(p) : null);
+
+    public Task<IReadOnlyList<Partner>> ListPartnersAsync() =>
+        Read<IReadOnlyList<Partner>>(() => _partners.Values.OrderBy(p => p.CreatedAt).Select(Clone).ToList());
+
+    public Task SavePartnerAsync(Partner partner) =>
+        Write(() => { _partners[partner.Id] = Clone(partner); Persist("partners.json", _partners); });
 
     // ---- Outbound ----
     public Task<OutboundMessage?> GetOutboundAsync(string id) =>

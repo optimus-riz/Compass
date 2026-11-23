@@ -17,6 +17,9 @@ public sealed class Customer
 
     public string? ContactEmail { get; set; }
 
+    /// <summary>The partner (application) that manages this customer; null when the admin manages it directly.</summary>
+    public string? PartnerId { get; set; }
+
     /// <summary>SHA-256 of the customer's API key (the key itself is shown once at creation).</summary>
     public string ApiKeyHash { get; set; } = "";
     public string ApiKeyPrefix { get; set; } = "";
@@ -32,6 +35,26 @@ public sealed class Customer
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public RegistrationState Registration { get; set; } = new();
+}
+
+/// <summary>
+/// An application that uses Compass for its own customers (for example a billing platform and its merchants).
+/// With its partner key it creates and manages its customers; it cannot send or receive invoices itself.
+/// Each of its customers gets its own API key for that.
+/// </summary>
+public sealed class Partner
+{
+    public string Id { get; set; } = Ids.New("ptn");
+    public string Name { get; set; } = "";
+    public string? ContactEmail { get; set; }
+
+    /// <summary>SHA-256 of the partner key (the key itself is shown once, at creation or rotation).</summary>
+    public string ApiKeyHash { get; set; } = "";
+    public string ApiKeyPrefix { get; set; } = "";
+
+    /// <summary>A disabled partner's key stops working. Its customers' own API keys keep working.</summary>
+    public bool Active { get; set; } = true;
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class RegistrationState

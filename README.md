@@ -103,6 +103,7 @@ Every call except `/health` and `/` needs one of these headers:
 | Caller | Header | Can use |
 |---|---|---|
 | Your customer | `X-Api-Key: cmp_…` (or `Authorization: Bearer cmp_…`) | `/api/v1/invoices`, `/documents`, `/outbound`, `/inbox`, `/me`, `/lookup` |
+| A partner (application) | `X-Partner-Key: cpk_…` | `/api/v1/partner/*` (only its own customers), `/lookup` |
 | You (operator) | `X-Admin-Key` | `/api/v1/admin/*`, `/lookup` |
 | AS4 gateway | `X-Gateway-Token` | `/api/v1/network/inbound` |
 
@@ -229,6 +230,53 @@ Return any 2xx to confirm. Failed deliveries are retried for about 11 hours.
 | POST | `/api/v1/admin/customers/{id}/rotate-key` | Issue a new API key. |
 | POST | `/api/v1/admin/customers/{id}/register` and `/unregister` | Add or remove the customer in the SML and SMP (mTLS registration API). |
 | GET | `/api/v1/admin/audit` | The audit log: who changed what, and when (SQL Server only). |
+| POST/GET/PATCH | `/api/v1/admin/partners[/{id}]` | Create and manage partners. Creating one returns its partner key once. `PATCH {"active": false}` disables it. |
+| POST | `/api/v1/admin/partners/{id}/rotate-key` | Issue a new partner key. |
+| GET | `/api/v1/admin/customers?partnerId=ptn_…` | One partner's customers. |
+
+### Partners (applications that bring their own customers)
+
+A partner is an application, for example a billing platform, that uses Compass for its own customers:
+its merchants, and the merchants' buyers. There are three levels:
+
+```
+Admin (you)  ──creates──▶  Partner (e.g. Optimus, one partner key)
+                              ──creates──▶  Customers (each merchant and buyer, one API key each)
+```
+
+1. **You create the partner** (`POST /api/v1/admin/partners`) and give it the partner key, once, over
+   a safe channel. The partner keeps it on its server (settings or environment variables), never in a
+   browser or mobile app.
+2. **The partner creates its customers** with the partner key, using the same requests as the admin
+   customer API, under `/api/v1/partner`:
+
+   | Method | Path | Purpose |
+   |---|---|---|
+   | GET | `/api/v1/partner` | The calling partner. |
+   | POST/GET | `/api/v1/partner/customers` | Create a customer (returns its API key once), or list the partner's customers. |
+   | GET/PATCH/DELETE | `/api/v1/partner/customers/{id}` | Read, change or delete one of its customers. |
+   | POST | `/api/v1/partner/customers/{id}/rotate-key` | New API key for that customer. |
+   | POST | `/api/v1/partner/customers/{id}/register` and `/unregister` | Add or remove that customer in the SML/SMP. |
+
+3. **Each customer sends and receives with its own API key** (`X-Api-Key`), exactly like a customer you
+   onboard yourself. The partner stores one key per customer and uses the merchant's key when the
+   merchant sends.
+
+Rules Compass enforces:
+- A partner sees and changes **only its own customers**. Anyone else's customer answers 404, as if it
+  did not exist. A partner cannot move customers or see other partners.
+- The partner key **cannot send invoices, read an inbox or use the admin API**. Only customer keys do
+  that.
+- A Participant ID can belong to only one customer on Compass. If it is already used, by another
+  partner's customer or one you manage, creating it answers 409.
+- **Disabling a partner** stops the partner key only. Its customers keep sending and receiving with
+  their own keys, so invoices do not stop unexpectedly. To stop a customer, set it inactive (`PATCH
+  … {"active": false}`) or delete it.
+- Customers you create with the admin key have no partner, and only you manage them.
+- Everything a partner does is in the audit log with the partner as the actor (`actorId=ptn_…`).
+
+The Postman collection `postman/Compass Partner API.postman_collection.json` walks through the whole
+flow: create a partner, create a merchant and a buyer, send an invoice, read the inbox.
 
 #### Audit log
 
@@ -238,15 +286,18 @@ IP address. Entries are only ever added; there is no API to change or delete the
 
 | Action | When |
 |---|---|
-| `customer.created` | Admin onboards a customer. |
-| `customer.updated` | Admin changes name, contact email, webhook URL, receipt setting or active flag, or the customer changes its own webhook (`PUT /api/v1/me/webhook`). Only the fields that changed, as `{ "from", "to" }`. A request that changes nothing is not recorded. |
-| `customer.deleted` | Admin deletes a customer. |
-| `customer.key_rotated` | Admin issues a new API key (only the display prefixes are recorded). |
+| `customer.created` | Admin or partner onboards a customer. |
+| `customer.updated` | Admin or partner changes name, contact email, webhook URL, receipt setting or active flag, or the customer changes its own webhook (`PUT /api/v1/me/webhook`). Only the fields that changed, as `{ "from", "to" }`. A request that changes nothing is not recorded. |
+| `customer.deleted` | Admin or partner deletes a customer. |
+| `customer.key_rotated` | Admin or partner issues a new API key (only the display prefixes are recorded). |
 | `customer.registered` / `customer.registration_failed` | SML/SMP registration, with each step's result. |
 | `customer.unregistered` / `customer.unregistration_failed` | SML/SMP removal, with each step's result. |
+| `partner.created` / `partner.updated` | Admin creates a partner or changes its name or contact email. |
+| `partner.disabled` / `partner.enabled` | Admin turns the partner key off or on again. |
+| `partner.key_rotated` | Admin issues a new partner key (only the display prefixes are recorded). |
 | `data.imported_from_json` | `import-json` copied data into SQL Server (who ran it, on which machine, how many records). |
 
-The actor is `admin` (the admin key), `customer` (with the customer ID) or `system`. Secrets are never
+The actor is `admin` (the admin key), `partner` (with the partner ID), `customer` (with the customer ID) or `system`. Secrets are never
 recorded: no API keys, and a new webhook secret appears only as `"rotated"`. Invoices are not in the
 audit log; they have their own history in the outbound and inbound lists.
 
@@ -299,7 +350,7 @@ and the endpoint answers 409.
 
 ### Moving an existing installation from JSON files to SQL Server
 
-The `import-json` command copies `customers.json`, `outbound.json`, `inbound.json` and `webhooks.json`
+The `import-json` command copies `partners.json` (if there is one), `customers.json`, `outbound.json`, `inbound.json` and `webhooks.json`
 into SQL Server with the same IDs, API key hashes (existing API keys keep working), dates and statuses.
 It only reads the JSON files, skips records that are already in the database (safe to run again), writes
 everything in one transaction (all or nothing) and then reads every record back to verify it.
@@ -334,7 +385,8 @@ sent while on SQL Server is only in the database, so go back only right after th
 
 ```
 src/Compass.Api/
-  Controllers/      REST endpoints (invoices, inbox, network webhook, lookup, admin, dev webhook sink)
+  Controllers/      REST endpoints (invoices, inbox, network webhook, lookup, admin, partner, dev webhook sink);
+                    CustomerManagementController holds the customer endpoints shared by admin and partner
   Dbna/             Spec constants, Participant ID rules, SML DNS-name hashing, the 204 identifier schemes
   Ubl/              JSON model ⇄ UBL 2.3 Core Invoice, totals, code lists, MLR + Receipt Acknowledgement
   Xhe/              XHE envelope writer and validating parser

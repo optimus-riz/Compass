@@ -11,16 +11,16 @@ public sealed class AuditEntry
 
     public DateTimeOffset At { get; set; } = DateTimeOffset.UtcNow;
 
-    /// <summary><see cref="AuditActors"/>: admin, customer, system (partner in a later phase).</summary>
+    /// <summary><see cref="AuditActors"/>: admin, partner, customer, system.</summary>
     public string ActorType { get; set; } = "";
 
-    /// <summary>"admin" (the single admin key), the customer ID, or the name of the system task.</summary>
+    /// <summary>"admin" (the single admin key), the partner ID, the customer ID, or the name of the system task.</summary>
     public string ActorId { get; set; } = "";
 
     /// <summary><see cref="AuditActions"/>, e.g. "customer.created".</summary>
     public string Action { get; set; } = "";
 
-    /// <summary>What was changed: "customer", "data".</summary>
+    /// <summary>What was changed: "customer", "partner", "data".</summary>
     public string TargetType { get; set; } = "";
 
     public string TargetId { get; set; } = "";
@@ -35,6 +35,7 @@ public sealed class AuditEntry
 public static class AuditActors
 {
     public const string Admin = "admin";
+    public const string Partner = "partner";
     public const string Customer = "customer";
     public const string System = "system";
 }
@@ -49,12 +50,18 @@ public static class AuditActions
     public const string CustomerRegistrationFailed = "customer.registration_failed";
     public const string CustomerUnregistered = "customer.unregistered";
     public const string CustomerUnregistrationFailed = "customer.unregistration_failed";
+    public const string PartnerCreated = "partner.created";
+    public const string PartnerUpdated = "partner.updated";
+    public const string PartnerDisabled = "partner.disabled";
+    public const string PartnerEnabled = "partner.enabled";
+    public const string PartnerKeyRotated = "partner.key_rotated";
     public const string DataImported = "data.imported_from_json";
 }
 
 public static class AuditTargets
 {
     public const string Customer = "customer";
+    public const string Partner = "partner";
     public const string Data = "data";
 }
 

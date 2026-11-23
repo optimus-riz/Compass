@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Compass.Api.Storage.Sql;
 
 /// <summary>
-/// One-time move of the JSON data files (customers, outbound, inbound, webhooks) into SQL Server.
+/// One-time move of the JSON data files (partners, customers, outbound, inbound, webhooks) into SQL Server.
 /// <list type="bullet">
 /// <item>Records are copied as they are: same IDs, API key hashes (existing keys keep working), dates and statuses.</item>
 /// <item>The JSON files are only read, never changed, so switching back to the Json provider is always possible.</item>
@@ -19,23 +19,23 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
     /// <summary>Name given to a customer that was deleted in the JSON store but still has history.</summary>
     internal const string DeletedPlaceholderName = "(deleted before the move to SQL Server)";
 
-    internal static readonly string[] DataFiles = ["customers.json", "outbound.json", "inbound.json", "webhooks.json"];
+    internal static readonly string[] DataFiles = ["partners.json", "customers.json", "outbound.json", "inbound.json", "webhooks.json"];
 
     public sealed record Counts(int InJson, int Imported, int AlreadyThere);
 
     public enum Outcome { Imported, DryRunOk, Failed, VerificationFailed }
 
     public sealed record Result(Outcome Outcome, Counts Customers, Counts Outbound, Counts Inbound, Counts Webhooks,
-        int DeletedCustomersKept, IReadOnlyList<string> Warnings, IReadOnlyList<string> Errors)
+        int DeletedCustomersKept, IReadOnlyList<string> Warnings, IReadOnlyList<string> Errors, Counts Partners)
     {
         public bool Success => Outcome is Outcome.Imported or Outcome.DryRunOk;
 
         /// <summary>Records written (or, in a dry run, that would be written).</summary>
-        public int Total => Customers.Imported + Outbound.Imported + Inbound.Imported + Webhooks.Imported;
+        public int Total => Partners.Imported + Customers.Imported + Outbound.Imported + Inbound.Imported + Webhooks.Imported;
     }
 
     /// <summary>What the import wrote, kept to verify it afterwards.</summary>
-    private sealed record Written(Result Result, List<Customer> Customers, List<OutboundMessage> Outbound,
+    private sealed record Written(Result Result, List<Partner> Partners, List<Customer> Customers, List<OutboundMessage> Outbound,
         List<InboundMessage> Inbound, List<WebhookDelivery> Webhooks);
 
     public async Task<Result> RunAsync(string sourceDirectory, bool dryRun)
@@ -46,9 +46,10 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
         if (!DataFiles.Any(f => File.Exists(Path.Combine(dir, f))))
             return Fail($"No Compass data files ({string.Join(", ", DataFiles)}) in {dir}.");
 
-        List<Customer> customers; List<OutboundMessage> outbound; List<InboundMessage> inbound; List<WebhookDelivery> webhooks;
+        List<Partner> partners; List<Customer> customers; List<OutboundMessage> outbound; List<InboundMessage> inbound; List<WebhookDelivery> webhooks;
         try
         {
+            partners = Load<Partner>(dir, "partners.json");
             customers = Load<Customer>(dir, "customers.json");
             outbound = Load<OutboundMessage>(dir, "outbound.json");
             inbound = Load<InboundMessage>(dir, "inbound.json");
@@ -58,7 +59,7 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
         {
             return Fail($"Could not read the JSON files: {ex.Message}");
         }
-        output.WriteLine($"Found {customers.Count} customers, {outbound.Count} outbound messages, {inbound.Count} inbound messages, " +
+        output.WriteLine($"Found {partners.Count} partners, {customers.Count} customers, {outbound.Count} outbound messages, {inbound.Count} inbound messages, " +
                          $"{webhooks.Count} webhook deliveries.");
 
         Written? written = null;
@@ -70,7 +71,7 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
             {
                 db.ChangeTracker.Clear();
                 await using var tx = await db.Database.BeginTransactionAsync();
-                written = await ImportAsync(db, Copy(customers), Copy(outbound), Copy(inbound), Copy(webhooks), dryRun);
+                written = await ImportAsync(db, Copy(partners), Copy(customers), Copy(outbound), Copy(inbound), Copy(webhooks), dryRun);
                 if (written.Result.Outcome == Outcome.Imported && written.Result.Total > 0)
                 {
                     db.AuditLogs.Add(ImportAuditEntry(written.Result, dir));
@@ -104,6 +105,7 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
             folder,
             runBy = $@"{Environment.UserDomainName}\{Environment.UserName}",
             machine = Environment.MachineName,
+            partners = r.Partners.Imported,
             customers = r.Customers.Imported,
             outbound = r.Outbound.Imported,
             inbound = r.Inbound.Imported,
@@ -113,13 +115,16 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
     };
 
-    private static async Task<Written> ImportAsync(CompassDbContext db, List<Customer> customers, List<OutboundMessage> outbound,
+    private static async Task<Written> ImportAsync(CompassDbContext db, List<Partner> partners, List<Customer> customers, List<OutboundMessage> outbound,
         List<InboundMessage> inbound, List<WebhookDelivery> webhooks, bool dryRun)
     {
         var warnings = new List<string>();
         var errors = new List<string>();
         var now = DateTimeOffset.UtcNow;
 
+        var dbPartners = await db.Partners.AsNoTracking().Select(p => new { p.Id, p.ApiKeyHash }).ToListAsync();
+        var partnerIds = dbPartners.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        var partnerKeyHashes = dbPartners.ToDictionary(p => p.ApiKeyHash, p => p.Id, StringComparer.Ordinal);
         var dbCustomers = await db.Customers.AsNoTracking()
             .Select(c => new { c.Id, c.ParticipantId, c.ApiKeyHash, c.DeletedAt }).ToListAsync();
         var customerIds = dbCustomers.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
@@ -133,12 +138,34 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
                 .Select(m => new { m.CustomerId, m.IdempotencyKey }).ToListAsync())
             .Select(k => (k.CustomerId, Key: k.IdempotencyKey!)).ToHashSet();
 
+        // ---- Partners (before customers, which refer to them) ----
+        var newPartners = new List<Partner>();
+        var partnersSkipped = 0;
+        foreach (var p in partners)
+        {
+            if (partnerIds.Contains(p.Id)) { partnersSkipped++; continue; }
+            if (partnerKeyHashes.TryGetValue(p.ApiKeyHash, out var sameKey))
+            {
+                errors.Add($"Partner {p.Id}: its key hash is already used by partner {sameKey}.");
+                continue;
+            }
+            db.Partners.Add(p);
+            partnerIds.Add(p.Id);
+            partnerKeyHashes[p.ApiKeyHash] = p.Id;
+            newPartners.Add(p);
+        }
+
         // ---- Customers ----
         var newCustomers = new List<Customer>();
         var customersSkipped = 0;
         foreach (var c in customers)
         {
             if (customerIds.Contains(c.Id)) { customersSkipped++; continue; }
+            if (c.PartnerId is { } partnerId && !partnerIds.Contains(partnerId))
+            {
+                warnings.Add($"Customer {c.Id}: its partner {partnerId} does not exist; it was imported as a customer the admin manages.");
+                c.PartnerId = null;
+            }
             if (liveParticipants.TryGetValue(c.ParticipantId, out var other))
             {
                 errors.Add($"Customer {c.Id} ({c.ParticipantId}): the database already has another customer ({other}) with this Participant ID.");
@@ -252,8 +279,9 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
             new Counts(outbound.Count, newOutbound.Count, outboundSkipped),
             new Counts(inbound.Count, newInbound.Count, inboundSkipped),
             new Counts(webhooks.Count, newWebhooks.Count, webhooksSkipped),
-            kept, warnings, errors);
-        return new Written(result, newCustomers, newOutbound, newInbound, newWebhooks);
+            kept, warnings, errors,
+            new Counts(partners.Count, newPartners.Count, partnersSkipped));
+        return new Written(result, newPartners, newCustomers, newOutbound, newInbound, newWebhooks);
     }
 
     /// <summary>Reads every imported record back from SQL Server and compares it, field by field, with what was imported.</summary>
@@ -261,6 +289,11 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
     {
         var problems = new List<string>();
         await using var db = await factory.CreateDbContextAsync();
+
+        var partners = await db.Partners.AsNoTracking().ToDictionaryAsync(p => p.Id);
+        foreach (var p in w.Partners)
+            if (!partners.TryGetValue(p.Id, out var stored) || !Same(p, stored))
+                problems.Add($"Partner {p.Id} does not match the JSON file after the import.");
 
         var customers = await db.Customers.AsNoTracking().Include(c => c.DocumentTypes).ToDictionaryAsync(c => c.Id);
         foreach (var c in w.Customers)
@@ -299,7 +332,7 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
     private Result Fail(string error)
     {
         var none = new Counts(0, 0, 0);
-        var result = new Result(Outcome.Failed, none, none, none, none, 0, [], [error]);
+        var result = new Result(Outcome.Failed, none, none, none, none, 0, [], [error], none);
         Report(result);
         return result;
     }
@@ -307,9 +340,10 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
     private void Report(Result r)
     {
         output.WriteLine();
-        if (r.Customers.InJson + r.Outbound.InJson + r.Inbound.InJson + r.Webhooks.InJson > 0)
+        if (r.Partners.InJson + r.Customers.InJson + r.Outbound.InJson + r.Inbound.InJson + r.Webhooks.InJson > 0)
         {
             output.WriteLine($"{"",-20}{"in JSON",10}{"imported",10}{"already there",15}");
+            Line("Partners", r.Partners);
             Line("Customers", r.Customers);
             Line("Outbound messages", r.Outbound);
             Line("Inbound messages", r.Inbound);

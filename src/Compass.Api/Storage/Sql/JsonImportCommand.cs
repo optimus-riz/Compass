@@ -101,11 +101,11 @@ public static class JsonImportCommand
     {
         if (error is not null) Console.WriteLine($"ERROR: {error}\n");
         Console.WriteLine("""
-            Copies the Compass JSON data files (customers, outbound, inbound, webhooks) into SQL Server.
+            Copies the Compass JSON data files (partners, customers, outbound, inbound, webhooks) into SQL Server.
 
               dotnet Compass.Api.dll import-json [--from <folder>] [--dry-run]
 
-              --from <folder>  Folder with customers.json, outbound.json, inbound.json, webhooks.json.
+              --from <folder>  Folder with partners.json, customers.json, outbound.json, inbound.json, webhooks.json.
                                Default: Compass:DataDirectory from the settings.
               --dry-run        Check everything (inside a transaction that is rolled back); write nothing.
 

@@ -645,12 +645,29 @@ async Task StoreContract(string label, ICompassStore store)
 {
     var t0 = new DateTimeOffset(2026, 11, 20, 10, 15, 30, TimeSpan.FromHours(-5)).AddTicks(1234567);
 
+    // Partners
+    var ptn = new Partner { Name = "Optimus", ContactEmail = "it@optimus.example", ApiKeyHash = "hash-ptn", ApiKeyPrefix = "cpk_test_pppp", CreatedAt = t0 };
+    var ptn2 = new Partner { Name = "Other app", ApiKeyHash = "hash-ptn2", ApiKeyPrefix = "cpk_test_qqqq", CreatedAt = t0.AddMinutes(1) };
+    await store.SavePartnerAsync(ptn);
+    await store.SavePartnerAsync(ptn2);
+    var rp = await store.GetPartnerAsync(ptn.Id);
+    Check($"{label}: partner round trip keeps every field", rp is not null && rp.Name == "Optimus" && rp.ContactEmail == ptn.ContactEmail &&
+        rp.ApiKeyHash == "hash-ptn" && rp.ApiKeyPrefix == "cpk_test_pppp" && rp.Active && rp.CreatedAt == t0 && rp.CreatedAt.Offset == t0.Offset);
+    Check($"{label}: find partner by key hash (exact)", (await store.FindPartnerByApiKeyHashAsync("hash-ptn2"))?.Id == ptn2.Id &&
+        await store.FindPartnerByApiKeyHashAsync("HASH-PTN2") is null && await store.GetPartnerAsync("ptn_missing") is null);
+    rp!.Active = false;
+    rp.Name = "Optimus Inc";
+    await store.SavePartnerAsync(rp);
+    Check($"{label}: partner update (disable) saved; partners listed oldest first",
+        (await store.GetPartnerAsync(ptn.Id)) is { Active: false, Name: "Optimus Inc" } &&
+        (await store.ListPartnersAsync()).Select(x => x.Id).SequenceEqual([ptn.Id, ptn2.Id]));
+
     // Customers
     var a = new Customer { Name = "Seller A", ParticipantId = "US:EIN::224466889", ApiKeyHash = "hash-a", ApiKeyPrefix = "cmp_test_aaaa",
         ContactEmail = "a@example.com", WebhookUrl = "https://a.example/hook", AutoReceiptAcknowledgement = false, CreatedAt = t0,
         Registration = { SmlRegistered = true, LastAttemptAt = t0, LastError = "none", SmpDocumentTypes = ["t1", "t2", "t3"] } };
     var b = new Customer { Name = "Buyer B", ParticipantId = "GLN::9977554433221", ApiKeyHash = "hash-b", ApiKeyPrefix = "cmp_test_bbbb",
-        CreatedAt = t0.AddMinutes(1) };
+        CreatedAt = t0.AddMinutes(1), PartnerId = ptn.Id };
     await store.SaveCustomerAsync(a);
     await store.SaveCustomerAsync(b);
     var ra = await store.GetCustomerAsync(a.Id);
@@ -664,6 +681,10 @@ async Task StoreContract(string label, ICompassStore store)
     Check($"{label}: find by participant ignores case", (await store.FindCustomerByParticipantAsync("us:ein::224466889"))?.Id == a.Id);
     Check($"{label}: unknown customer is null", await store.GetCustomerAsync("cus_missing") is null);
     Check($"{label}: customers listed oldest first", (await store.ListCustomersAsync()).Select(c => c.Id).SequenceEqual([a.Id, b.Id]));
+    Check($"{label}: customer keeps its partner; list by partner shows only that partner's customers",
+        (await store.GetCustomerAsync(b.Id))?.PartnerId == ptn.Id && (await store.GetCustomerAsync(a.Id))?.PartnerId is null &&
+        (await store.ListCustomersAsync(ptn.Id)).Select(c => c.Id).SequenceEqual([b.Id]) &&
+        (await store.ListCustomersAsync(ptn2.Id)).Count == 0);
 
     ra!.Name = "changed but not saved";
     Check($"{label}: reads are copies", (await store.GetCustomerAsync(a.Id))!.Name == "Seller A");
@@ -845,6 +866,16 @@ else
             catch (DbUpdateException) { refused = true; }
             Check("SQL Server: a duplicate API key hash is refused by the database", refused);
 
+            refused = false;
+            try { await store.SaveCustomerAsync(new Customer { Name = "orphan", ParticipantId = "DUNS::987654321", ApiKeyHash = "hash-orphan", ApiKeyPrefix = "p", PartnerId = "ptn_missing" }); }
+            catch (DbUpdateException) { refused = true; }
+            Check("SQL Server: a customer of an unknown partner is refused by the database", refused);
+
+            refused = false;
+            try { await store.SavePartnerAsync(new Partner { Name = "dup", ApiKeyHash = "hash-ptn", ApiKeyPrefix = "p" }); }
+            catch (DbUpdateException) { refused = true; }
+            Check("SQL Server: a duplicate partner key hash is refused by the database", refused);
+
             Check("SQL Server: delete is a soft delete (row kept with DeletedAt)",
                 await db.Customers.CountAsync(c => c.DeletedAt != null) == 1 && await db.Customers.CountAsync() == 3);
         }
@@ -932,6 +963,9 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
             var b = new Customer { Name = "Buyer", ParticipantId = "GLN::1200109963131", ApiKeyHash = "hash-buyer", ApiKeyPrefix = "cmp_test_bbbb",
                 WebhookUrl = "https://buyer.example/hook", AutoReceiptAcknowledgement = true, CreatedAt = t0.AddDays(1) };
             var gone = new Customer { Name = "Deleted later", ParticipantId = "DUNS::116902221", ApiKeyHash = "hash-gone", ApiKeyPrefix = "x", CreatedAt = t0 };
+            var optimus = new Partner { Name = "Optimus", ApiKeyHash = "hash-optimus", ApiKeyPrefix = "cpk_test_oooo", CreatedAt = t0 };
+            await json.SavePartnerAsync(optimus);
+            b.PartnerId = optimus.Id;
             foreach (var c in new[] { a, b, gone }) await json.SaveCustomerAsync(c);
 
             var o1 = new OutboundMessage { CustomerId = a.Id, SenderId = a.ParticipantId, ReceiverId = "DUNS::000000012", DocumentTypeId = "dt-invoice",
@@ -978,7 +1012,7 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
             log.GetStringBuilder().Clear();
             var r = await importer.RunAsync(dir, dryRun: false);
             Check("Import: completes and verifies", r.Outcome == JsonImporter.Outcome.Imported, log.ToString());
-            Check("Import: counts", r.Customers == new JsonImporter.Counts(2, 2, 0) && r.Outbound == new JsonImporter.Counts(4, 4, 0) &&
+            Check("Import: counts", r.Partners == new JsonImporter.Counts(1, 1, 0) && r.Customers == new JsonImporter.Counts(2, 2, 0) && r.Outbound == new JsonImporter.Counts(4, 4, 0) &&
                 r.Inbound == new JsonImporter.Counts(3, 3, 0) && r.Webhooks == new JsonImporter.Counts(2, 2, 0) && r.DeletedCustomersKept == 1,
                 $"{r.Customers} {r.Outbound} {r.Inbound} {r.Webhooks} kept={r.DeletedCustomersKept}");
             Check("Import: warns about the over-long key, the broken link and the deleted customer", r.Warnings.Count == 3 &&
@@ -1027,9 +1061,24 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
             await json2.SaveCustomerAsync(newOne);
             log.GetStringBuilder().Clear();
             var conflict = await importer.RunAsync(dir2, dryRun: false);
+            Check("Import: partner and its customer imported, partner key works, link kept",
+                (await sql.FindPartnerByApiKeyHashAsync("hash-optimus"))?.Id == optimus.Id &&
+                (await sql.ListCustomersAsync(optimus.Id)).Select(c => c.Id).SequenceEqual([b.Id]));
             Check("Import: a conflicting customer stops the whole import, nothing written",
                 conflict.Outcome == JsonImporter.Outcome.Failed && conflict.Errors.Any(e => e.Contains("US:EIN::301343345")) &&
                 await sql.GetCustomerAsync(newOne.Id) is null, log.ToString());
+
+            // A customer whose partner is missing from partners.json: imported as an admin-managed customer, with a warning.
+            var dir3 = dir + "-orphan";
+            var json3 = new JsonFileStore(Options.Create(new CompassOptions { DataDirectory = dir3 }));
+            var orphan = new Customer { Name = "Orphan", ParticipantId = "DUNS::444444444", ApiKeyHash = "hash-orphan", ApiKeyPrefix = "p", PartnerId = "ptn_gone" };
+            await json3.SaveCustomerAsync(orphan);
+            log.GetStringBuilder().Clear();
+            var orphanRun = await importer.RunAsync(dir3, dryRun: false);
+            Check("Import: a customer of a missing partner is imported without the partner, with a warning",
+                orphanRun.Outcome == JsonImporter.Outcome.Imported && orphanRun.Warnings.Any(w => w.Contains(orphan.Id) && w.Contains("ptn_gone")) &&
+                (await sql.GetCustomerAsync(orphan.Id)) is { PartnerId: null }, log.ToString());
+            Directory.Delete(dir3, recursive: true);
 
             log.GetStringBuilder().Clear();
             Check("Import: a folder without data files is refused",

@@ -23,10 +23,11 @@ public sealed class SqlCompassStore(IDbContextFactory<CompassDbContext> factory,
     public Task<Customer?> FindCustomerByParticipantAsync(string participantId) =>
         FindCustomerAsync(c => c.ParticipantId == participantId);
 
-    public async Task<IReadOnlyList<Customer>> ListCustomersAsync()
+    public async Task<IReadOnlyList<Customer>> ListCustomersAsync(string? partnerId = null)
     {
         await using var db = await factory.CreateDbContextAsync();
-        var rows = await LiveCustomers(db).OrderBy(c => c.CreatedAt).ThenBy(c => c.Id).ToListAsync();
+        var rows = await LiveCustomers(db).Where(c => partnerId == null || c.PartnerId == partnerId)
+            .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id).ToListAsync();
         return rows.Select(ToCustomer).ToList();
     }
 
@@ -76,6 +77,7 @@ public sealed class SqlCompassStore(IDbContextFactory<CompassDbContext> factory,
         row.Name = customer.Name;
         row.ParticipantId = customer.ParticipantId;
         row.ContactEmail = customer.ContactEmail;
+        row.PartnerId = customer.PartnerId;
         row.ApiKeyHash = customer.ApiKeyHash;
         row.ApiKeyPrefix = customer.ApiKeyPrefix;
         row.WebhookUrl = customer.WebhookUrl;
@@ -98,6 +100,7 @@ public sealed class SqlCompassStore(IDbContextFactory<CompassDbContext> factory,
         Name = r.Name,
         ParticipantId = r.ParticipantId,
         ContactEmail = r.ContactEmail,
+        PartnerId = r.PartnerId,
         ApiKeyHash = r.ApiKeyHash,
         ApiKeyPrefix = r.ApiKeyPrefix,
         WebhookUrl = r.WebhookUrl,
@@ -113,6 +116,27 @@ public sealed class SqlCompassStore(IDbContextFactory<CompassDbContext> factory,
             LastError = r.RegLastError
         }
     };
+
+    // ---- Partners ----
+    public async Task<Partner?> GetPartnerAsync(string id)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        return await db.Partners.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
+    }
+
+    public async Task<Partner?> FindPartnerByApiKeyHashAsync(string apiKeyHash)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        return await db.Partners.AsNoTracking().FirstOrDefaultAsync(p => p.ApiKeyHash == apiKeyHash);
+    }
+
+    public async Task<IReadOnlyList<Partner>> ListPartnersAsync()
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        return await db.Partners.AsNoTracking().OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).ToListAsync();
+    }
+
+    public Task SavePartnerAsync(Partner partner) => UpsertAsync(db => db.Partners, partner, partner.Id);
 
     // ---- Outbound ----
     public async Task<OutboundMessage?> GetOutboundAsync(string id)

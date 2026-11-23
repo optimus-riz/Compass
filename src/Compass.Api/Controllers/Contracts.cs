@@ -31,10 +31,34 @@ public sealed record InboundView(
 
 public sealed record CustomerView(
     string Id, string Name, string ParticipantId, string? ContactEmail, string ApiKeyPrefix, string? WebhookUrl,
-    bool? AutoReceiptAcknowledgement, bool Active, DateTimeOffset CreatedAt, RegistrationState Registration)
+    bool? AutoReceiptAcknowledgement, bool Active, DateTimeOffset CreatedAt, RegistrationState Registration, string? PartnerId)
 {
     public static CustomerView From(Customer c) => new(c.Id, c.Name, c.ParticipantId, c.ContactEmail, c.ApiKeyPrefix, c.WebhookUrl,
-        c.AutoReceiptAcknowledgement, c.Active, c.CreatedAt, c.Registration);
+        c.AutoReceiptAcknowledgement, c.Active, c.CreatedAt, c.Registration, c.PartnerId);
+}
+
+public sealed record PartnerView(string Id, string Name, string? ContactEmail, string ApiKeyPrefix, bool Active, DateTimeOffset CreatedAt)
+{
+    public static PartnerView From(Partner p) => new(p.Id, p.Name, p.ContactEmail, p.ApiKeyPrefix, p.Active, p.CreatedAt);
+}
+
+/// <summary>Returned once when a partner is created or its key is rotated.</summary>
+public sealed record PartnerCredentials(PartnerView Partner, string PartnerKey);
+
+public sealed class CreatePartnerRequest
+{
+    /// <summary>The application's name, e.g. "Optimus".</summary>
+    public string Name { get; set; } = "";
+    public string? ContactEmail { get; set; }
+}
+
+public sealed class UpdatePartnerRequest
+{
+    public string? Name { get; set; }
+    public string? ContactEmail { get; set; }
+
+    /// <summary>false disables the partner key (its customers' own keys keep working).</summary>
+    public bool? Active { get; set; }
 }
 
 /// <summary>One call to the DBNAlliance registration API (SML or SMP) and its answer.</summary>
