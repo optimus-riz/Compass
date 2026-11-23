@@ -37,6 +37,18 @@ public sealed record CustomerView(
         c.AutoReceiptAcknowledgement, c.Active, c.CreatedAt, c.Registration);
 }
 
+/// <summary>One call to the DBNAlliance registration API (SML or SMP) and its answer.</summary>
+public sealed record RegistrationStep(string Step, bool Success, int StatusCode, string Body);
+
+/// <summary>An audit log entry; details is the stored JSON as an object.</summary>
+public sealed record AuditView(
+    long Id, DateTimeOffset At, string ActorType, string ActorId, string Action, string TargetType, string TargetId,
+    System.Text.Json.JsonElement? Details, string? IpAddress)
+{
+    public static AuditView From(AuditEntry a) => new(a.Id, a.At, a.ActorType, a.ActorId, a.Action, a.TargetType, a.TargetId,
+        a.Details is null ? null : System.Text.Json.JsonDocument.Parse(a.Details).RootElement, a.IpAddress);
+}
+
 /// <summary>Returned once when a customer is created or its key is rotated.</summary>
 public sealed record CustomerCredentials(CustomerView Customer, string ApiKey, string WebhookSecret);
 

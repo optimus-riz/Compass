@@ -20,6 +20,9 @@ using Compass.Api.Storage.Sql;
 using Compass.Api.Transport;
 using Compass.Api.Ubl;
 using Compass.Api.Xhe;
+using System.Security.Claims;
+using Compass.Api.Security;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -788,6 +791,28 @@ await Section("Storage: JSON store", async () =>
     finally { Directory.Delete(dir, recursive: true); }
 });
 
+await Section("Audit trail (no database)", async () =>
+{
+    var a = new Customer { Name = "A", ContactEmail = "a@x.example", WebhookUrl = "https://a.example/hook" };
+    var before = AuditTrail.Snapshot(a);
+    Check("Audit: no entry when nothing changed", AuditTrail.Changes(before, AuditTrail.Snapshot(a)) is null);
+    a.Name = "A2"; a.Active = false; a.WebhookSecret = "whsec_new";
+    var changes = AuditTrail.Changes(before, AuditTrail.Snapshot(a));
+    var text = System.Text.Json.JsonSerializer.Serialize(changes);
+    Check("Audit: only the changed fields, as from/to; secrets are not part of the snapshot",
+        changes is not null && changes.Keys.Order().SequenceEqual(["active", "name"]) &&
+        text.Contains("\"from\":\"A\"") && text.Contains("\"to\":\"A2\"") && !text.Contains("whsec"), text);
+
+    var trail = new AuditTrail(new ThrowingAuditLog(), new HttpContextAccessor(), NullLogger<AuditTrail>.Instance);
+    var threw = false;
+    try { await trail.RecordAsync(AuditActions.CustomerUpdated, AuditTargets.Customer, "cus_x"); } catch { threw = true; }
+    Check("Audit: a failure to write the entry does not fail the request (it is logged)", !threw);
+
+    var none = new AuditTrail(new NullAuditLog(), new HttpContextAccessor(), NullLogger<AuditTrail>.Instance);
+    await none.RecordAsync(AuditActions.CustomerUpdated, AuditTargets.Customer, "cus_x");
+    Check("Audit: JSON storage has no audit log", !new NullAuditLog().IsEnabled && (await new NullAuditLog().ListAsync(new AuditQuery())).Count == 0);
+});
+
 var sqlServer = Environment.GetEnvironmentVariable("COMPASS_TEST_SQL");
 if (string.IsNullOrWhiteSpace(sqlServer))
 {
@@ -833,6 +858,63 @@ else
 
 if (!string.IsNullOrWhiteSpace(sqlServer))
 {
+    await Section("Audit log on SQL Server", async () =>
+    {
+        var csb = new SqlConnectionStringBuilder(sqlServer) { InitialCatalog = "CompassAuditTest_" + Guid.NewGuid().ToString("N")[..12] };
+        var factory = new SelfTestDbFactory(new DbContextOptionsBuilder<CompassDbContext>().UseSqlServer(csb.ConnectionString).Options);
+        await using var db = factory.CreateDbContext();
+        try
+        {
+            await db.Database.MigrateAsync();
+            var log = new SqlAuditLog(factory);
+            var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
+            var trail = new AuditTrail(log, http, NullLogger<AuditTrail>.Instance);
+
+            http.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, Roles.Admin)], "test"));
+            http.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse("::ffff:10.1.2.3");
+            await trail.RecordAsync(AuditActions.CustomerCreated, AuditTargets.Customer, "cus_a", new { name = "A", participantId = "US:EIN::301343345" });
+            await trail.RecordAsync(AuditActions.CustomerKeyRotated, AuditTargets.Customer, "cus_a", new { oldApiKeyPrefix = "cmp_test_aaaa…" });
+
+            http.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.Role, Roles.Customer), new Claim(CompassClaims.CustomerId, "cus_b")], "test"));
+            http.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse("2001:db8::1");
+            await trail.RecordAsync(AuditActions.CustomerUpdated, AuditTargets.Customer, "cus_b", new { webhookSecret = "rotated" });
+
+            var all = await log.ListAsync(new AuditQuery());
+            Check("Audit: entries come back newest first", all.Count == 3 && all[0].TargetId == "cus_b" && all[0].Id > all[1].Id && all[1].Id > all[2].Id,
+                string.Join(", ", all.Select(e => $"{e.Id}:{e.Action}")));
+            var first = all[2];
+            Check("Audit: admin actor, IP address (IPv4 shown plainly), action, target and details are stored",
+                first is { ActorType: AuditActors.Admin, ActorId: "admin", IpAddress: "10.1.2.3", Action: AuditActions.CustomerCreated,
+                    TargetType: AuditTargets.Customer, TargetId: "cus_a" } &&
+                first.Details == "{\"name\":\"A\",\"participantId\":\"US:EIN::301343345\"}" &&
+                (DateTimeOffset.UtcNow - first.At).Duration() < TimeSpan.FromMinutes(1), first.Details);
+            Check("Audit: customer actor recorded with its customer ID and IPv6 address",
+                all[0] is { ActorType: AuditActors.Customer, ActorId: "cus_b", IpAddress: "2001:db8::1" });
+            Check("Audit: filter by target", (await log.ListAsync(new AuditQuery(TargetId: "cus_a"))).Count == 2 &&
+                (await log.ListAsync(new AuditQuery(TargetId: "CUS_A"))).Count == 0);
+            Check("Audit: filter by action and by actor",
+                (await log.ListAsync(new AuditQuery(Action: AuditActions.CustomerKeyRotated))).Single().TargetId == "cus_a" &&
+                (await log.ListAsync(new AuditQuery(ActorId: "cus_b"))).Single().Action == AuditActions.CustomerUpdated);
+            var page1 = await log.ListAsync(new AuditQuery(Limit: 2));
+            var page2 = await log.ListAsync(new AuditQuery(BeforeId: page1[^1].Id, Limit: 2));
+            Check("Audit: paging with beforeId returns the rest, no overlap",
+                page1.Count == 2 && page2.Count == 1 && page2[0].Id == first.Id);
+            Check("Audit: filter by time", (await log.ListAsync(new AuditQuery(From: DateTimeOffset.UtcNow.AddMinutes(1)))).Count == 0 &&
+                (await log.ListAsync(new AuditQuery(From: DateTimeOffset.UtcNow.AddMinutes(-5), To: DateTimeOffset.UtcNow.AddMinutes(1)))).Count == 3);
+
+            http.HttpContext = null; // a background task: no request
+            await trail.RecordAsync(AuditActions.CustomerUpdated, AuditTargets.Customer, "cus_c");
+            var system = (await log.ListAsync(new AuditQuery(TargetId: "cus_c"))).Single();
+            Check("Audit: without a request the actor is the system and there is no IP", system is
+                { ActorType: AuditActors.System, IpAddress: null, Details: null });
+        }
+        finally
+        {
+            await db.Database.EnsureDeletedAsync();
+        }
+    });
+
     await Section("Storage: JSON → SQL Server import (import-json)", async () =>
     {
         var csb = new SqlConnectionStringBuilder(sqlServer) { InitialCatalog = "CompassImportTest_" + Guid.NewGuid().ToString("N")[..12] };
@@ -932,6 +1014,11 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
             Check("Import: running it again skips everything and changes nothing", again.Outcome == JsonImporter.Outcome.Imported &&
                 again.Customers.Imported + again.Outbound.Imported + again.Inbound.Imported + again.Webhooks.Imported == 0 &&
                 again.Outbound.AlreadyThere == 4 && await db.Customers.CountAsync() == 3, log.ToString());
+            var imports = await db.AuditLogs.Where(e => e.Action == AuditActions.DataImported).ToListAsync();
+            Check("Import: one audit entry for the import (none for the dry run or the run that imported nothing)",
+                imports.Count == 1 && imports[0].ActorType == AuditActors.System && imports[0].ActorId == JsonImportCommand.Name &&
+                imports[0].Details!.Contains("\"outbound\":4") && imports[0].Details!.Contains("\"deletedCustomersKept\":1"),
+                string.Join(" | ", imports.Select(e => e.Details)));
 
             // A different customer for a Participant ID that is already live in the database: refused, nothing written.
             var json2 = new JsonFileStore(Options.Create(new CompassOptions { DataDirectory = dir2 }));
@@ -959,6 +1046,13 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? $"All {passed} checks passed." : $"{failures} check(s) FAILED, {passed} passed.");
 return failures == 0 ? 0 : 1;
+
+sealed class ThrowingAuditLog : IAuditLog
+{
+    public bool IsEnabled => true;
+    public Task AddAsync(AuditEntry entry) => throw new InvalidOperationException("database down");
+    public Task<IReadOnlyList<AuditEntry>> ListAsync(AuditQuery query) => throw new InvalidOperationException("database down");
+}
 
 sealed class SelfTestDbFactory(DbContextOptions<CompassDbContext> options) : IDbContextFactory<CompassDbContext>
 {

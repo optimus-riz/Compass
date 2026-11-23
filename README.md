@@ -228,6 +228,39 @@ Return any 2xx to confirm. Failed deliveries are retried for about 11 hours.
 | POST/GET/PATCH/DELETE | `/api/v1/admin/customers[/{id}]` | Onboard and manage customers. Creating a customer returns its API key once. |
 | POST | `/api/v1/admin/customers/{id}/rotate-key` | Issue a new API key. |
 | POST | `/api/v1/admin/customers/{id}/register` and `/unregister` | Add or remove the customer in the SML and SMP (mTLS registration API). |
+| GET | `/api/v1/admin/audit` | The audit log: who changed what, and when (SQL Server only). |
+
+#### Audit log
+
+With SQL Server storage, Compass records every change to a customer in the `AuditLogs` table. Each
+entry holds the time, who did it, the action, the customer it concerns, what changed, and the caller's
+IP address. Entries are only ever added; there is no API to change or delete them.
+
+| Action | When |
+|---|---|
+| `customer.created` | Admin onboards a customer. |
+| `customer.updated` | Admin changes name, contact email, webhook URL, receipt setting or active flag, or the customer changes its own webhook (`PUT /api/v1/me/webhook`). Only the fields that changed, as `{ "from", "to" }`. A request that changes nothing is not recorded. |
+| `customer.deleted` | Admin deletes a customer. |
+| `customer.key_rotated` | Admin issues a new API key (only the display prefixes are recorded). |
+| `customer.registered` / `customer.registration_failed` | SML/SMP registration, with each step's result. |
+| `customer.unregistered` / `customer.unregistration_failed` | SML/SMP removal, with each step's result. |
+| `data.imported_from_json` | `import-json` copied data into SQL Server (who ran it, on which machine, how many records). |
+
+The actor is `admin` (the admin key), `customer` (with the customer ID) or `system`. Secrets are never
+recorded: no API keys, and a new webhook secret appears only as `"rotated"`. Invoices are not in the
+audit log; they have their own history in the outbound and inbound lists.
+
+```bash
+# Everything about one customer, newest first
+curl -H "X-Admin-Key: dev-admin-key-change-me" "http://localhost:5080/api/v1/admin/audit?targetId=cus_…"
+# Filters: targetType, targetId, action, actorId, from, to (ISO dates), limit (max 1000)
+# Next page: beforeId=<the last id you received>
+```
+
+If an entry cannot be written (for example the database is briefly unreachable), the change itself
+still succeeds and the problem is written to the application log. Failing the request would make the
+caller try again and, for example, create the customer twice. With JSON storage there is no audit log,
+and the endpoint answers 409.
 
 ---
 
@@ -307,10 +340,11 @@ src/Compass.Api/
   Xhe/              XHE envelope writer and validating parser
   Discovery/        DNS NAPTR client (SML), SMP 2.0 client with XML-signature checks, route resolution
   Transport/        IAccessPointTransport: Phase4GatewayTransport (production), LoopbackTransport (dev)
-  Services/         Outbound queue and dispatcher (AS4-profile retries), inbound processor, webhooks, folder watcher
+  Services/         Outbound queue and dispatcher (AS4-profile retries), inbound processor, webhooks, folder watcher,
+                    AuditTrail (writes audit entries)
   Registration/     DBNAlliance SML/SMP mTLS registration API client
-  Storage/          ICompassStore, JsonFileStore, document files
-  Storage/Sql/      SQL Server store (EF Core): CompassDbContext, SqlCompassStore, Migrations/
+  Storage/          ICompassStore, JsonFileStore, document files, audit log interface (AuditLog.cs)
+  Storage/Sql/      SQL Server store (EF Core): CompassDbContext, SqlCompassStore, SqlAuditLog, JsonImporter, Migrations/
   Security/         API key, admin key and gateway token authentication
 gateway/phase4/     phase4 AS4 gateway + Compass bridge (send servlet, inbound forwarder), Dockerfile
 tests/Compass.SelfTests/   Test runner: spec checks + storage checks (JSON, and SQL Server with COMPASS_TEST_SQL)

@@ -22,6 +22,7 @@ public sealed class CompassDbContext(DbContextOptions<CompassDbContext> options)
     public DbSet<OutboundMessage> OutboundMessages => Set<OutboundMessage>();
     public DbSet<InboundMessage> InboundMessages => Set<InboundMessage>();
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
+    public DbSet<AuditEntry> AuditLogs => Set<AuditEntry>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -115,6 +116,23 @@ public sealed class CompassDbContext(DbContextOptions<CompassDbContext> options)
 
             e.HasIndex(w => new { w.Status, w.NextAttemptAt });
             e.HasIndex(w => new { w.CustomerId, w.CreatedAt });
+        });
+
+        b.Entity<AuditEntry>(e =>
+        {
+            e.ToTable("AuditLogs");
+            e.HasKey(a => a.Id);
+            e.Property(a => a.Id).UseIdentityColumn();
+            e.Property(a => a.ActorType).HasMaxLength(16).IsUnicode(false).IsRequired();
+            e.Property(a => a.ActorId).HasMaxLength(64).IsUnicode(false).UseCollation(ExactCollation).IsRequired();
+            e.Property(a => a.Action).HasMaxLength(64).IsUnicode(false).IsRequired();
+            e.Property(a => a.TargetType).HasMaxLength(32).IsUnicode(false).IsRequired();
+            Id(e.Property(a => a.TargetId)).IsRequired();
+            e.Property(a => a.IpAddress).HasMaxLength(45).IsUnicode(false); // IPv6 text is at most 45 characters
+
+            // Not foreign keys: the log must outlive what it describes and never block a change.
+            e.HasIndex(a => new { a.TargetType, a.TargetId });
+            e.HasIndex(a => a.At);
         });
     }
 

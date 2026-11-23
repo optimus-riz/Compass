@@ -118,7 +118,7 @@ public sealed class InboxController(ICompassStore store, InboundProcessor inboun
 [Authorize(Roles = Roles.Customer)]
 [Route("api/v1/me")]
 [Produces("application/json")]
-public sealed class MeController(ICompassStore store, WebhookService webhooks) : ControllerBase
+public sealed class MeController(ICompassStore store, WebhookService webhooks, AuditTrail audit) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> Get() =>
@@ -131,9 +131,13 @@ public sealed class MeController(ICompassStore store, WebhookService webhooks) :
         var c = (await store.GetCustomerAsync(User.CustomerId()))!;
         if (!string.IsNullOrWhiteSpace(request.Url) && !Uri.TryCreate(request.Url, UriKind.Absolute, out _))
             return BadRequest(new { error = "url must be an absolute URL." });
+        var before = AuditTrail.Snapshot(c);
         c.WebhookUrl = string.IsNullOrWhiteSpace(request.Url) ? null : request.Url;
         if (request.RotateSecret) c.WebhookSecret = Ids.Secret("whsec");
         await store.SaveCustomerAsync(c);
+        var changes = AuditTrail.Changes(before, AuditTrail.Snapshot(c)) ?? [];
+        if (request.RotateSecret) changes["webhookSecret"] = "rotated"; // never the secret itself
+        if (changes.Count > 0) await audit.RecordAsync(AuditActions.CustomerUpdated, AuditTargets.Customer, c.Id, changes);
         return Ok(new { webhookUrl = c.WebhookUrl, webhookSecret = c.WebhookSecret });
     }
 

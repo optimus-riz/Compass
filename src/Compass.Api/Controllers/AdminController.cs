@@ -2,6 +2,7 @@ using Compass.Api.Configuration;
 using Compass.Api.Dbna;
 using Compass.Api.Registration;
 using Compass.Api.Security;
+using Compass.Api.Services;
 using Compass.Api.Storage;
 using Compass.Api.Transport;
 using Microsoft.AspNetCore.Authorization;
@@ -22,6 +23,8 @@ public sealed class AdminController(
     ICompassStore store,
     DbnaRegistrationClient registration,
     IAccessPointTransport transport,
+    AuditTrail audit,
+    IAuditLog auditLog,
     IOptions<CompassOptions> options) : ControllerBase
 {
     /// <summary>Configuration summary and onboarding checklist.</summary>
@@ -83,7 +86,12 @@ public sealed class AdminController(
             ApiKeyPrefix = prefix
         };
         await store.SaveCustomerAsync(customer);
-        if (request.RegisterOnNetwork) await RegisterAsync(customer);
+        await audit.RecordAsync(AuditActions.CustomerCreated, AuditTargets.Customer, customer.Id, new
+        {
+            customer.Name, customer.ParticipantId, customer.ContactEmail, customer.WebhookUrl, customer.AutoReceiptAcknowledgement,
+            apiKeyPrefix = customer.ApiKeyPrefix, request.RegisterOnNetwork
+        });
+        if (request.RegisterOnNetwork) await RegisterAndAuditAsync(customer);
 
         return CreatedAtAction(nameof(GetCustomer), new { id = customer.Id },
             new CustomerCredentials(CustomerView.From(customer), key, customer.WebhookSecret));
@@ -98,20 +106,24 @@ public sealed class AdminController(
     {
         var c = await store.GetCustomerAsync(id);
         if (c is null) return NotFound();
+        var before = AuditTrail.Snapshot(c);
         if (request.Name is not null) c.Name = request.Name;
         if (request.ContactEmail is not null) c.ContactEmail = request.ContactEmail;
         if (request.WebhookUrl is not null) c.WebhookUrl = request.WebhookUrl.Length == 0 ? null : request.WebhookUrl;
         if (request.AutoReceiptAcknowledgement is not null) c.AutoReceiptAcknowledgement = request.AutoReceiptAcknowledgement;
         if (request.Active is not null) c.Active = request.Active.Value;
         await store.SaveCustomerAsync(c);
+        if (AuditTrail.Changes(before, AuditTrail.Snapshot(c)) is { } changes)
+            await audit.RecordAsync(AuditActions.CustomerUpdated, AuditTargets.Customer, c.Id, changes);
         return Ok(CustomerView.From(c));
     }
 
     [HttpDelete("customers/{id}")]
     public async Task<IActionResult> DeleteCustomer(string id)
     {
-        if (await store.GetCustomerAsync(id) is null) return NotFound();
+        if (await store.GetCustomerAsync(id) is not { } c) return NotFound();
         await store.DeleteCustomerAsync(id);
+        await audit.RecordAsync(AuditActions.CustomerDeleted, AuditTargets.Customer, id, new { c.Name, c.ParticipantId });
         return NoContent();
     }
 
@@ -122,9 +134,13 @@ public sealed class AdminController(
         var c = await store.GetCustomerAsync(id);
         if (c is null) return NotFound();
         var (key, hash, prefix) = ApiKeyAuthenticationHandler.NewApiKey(options.Value.Environment);
+        var oldPrefix = c.ApiKeyPrefix;
         c.ApiKeyHash = hash;
         c.ApiKeyPrefix = prefix;
         await store.SaveCustomerAsync(c);
+        // Only the display prefixes (also shown in GET customers), never the key.
+        await audit.RecordAsync(AuditActions.CustomerKeyRotated, AuditTargets.Customer, c.Id,
+            new { oldApiKeyPrefix = oldPrefix, newApiKeyPrefix = prefix });
         return Ok(new CustomerCredentials(CustomerView.From(c), key, c.WebhookSecret));
     }
 
@@ -141,7 +157,7 @@ public sealed class AdminController(
             return Problem("Registration is not configured: set Compass:Registration:ClientCertificatePath and SmpUrl.", statusCode: 409);
         if (registration.CertificateError is { } certificateError)
             return Problem($"The registration client certificate cannot be used: {certificateError}", statusCode: 409);
-        var results = await RegisterAsync(c);
+        var results = await RegisterAndAuditAsync(c);
         return Ok(new { customer = CustomerView.From(c), results });
     }
 
@@ -153,18 +169,20 @@ public sealed class AdminController(
         if (c is null) return NotFound();
         if (!registration.IsConfigured) return Problem("Registration is not configured.", statusCode: 409);
         var pid = ParticipantIdentifier.Parse(c.ParticipantId);
-        var results = new List<object>();
+        var results = new List<RegistrationStep>();
         foreach (var docType in c.Registration.SmpDocumentTypes.ToList())
         {
             var r = await registration.CancelSmpAsync(pid, docType);
-            results.Add(new { step = $"smp-cancel {docType}", r.Success, r.StatusCode, r.Body });
+            results.Add(new RegistrationStep($"smp-cancel {docType}", r.Success, r.StatusCode, r.Body));
             if (r.Success) c.Registration.SmpDocumentTypes.Remove(docType);
         }
         var sml = await registration.CancelSmlAsync(pid);
-        results.Add(new { step = "sml-cancel", sml.Success, sml.StatusCode, sml.Body });
+        results.Add(new RegistrationStep("sml-cancel", sml.Success, sml.StatusCode, sml.Body));
         if (sml.Success) c.Registration.SmlRegistered = false;
         c.Registration.LastAttemptAt = DateTimeOffset.UtcNow;
         await store.SaveCustomerAsync(c);
+        await audit.RecordAsync(results.All(r => r.Success) ? AuditActions.CustomerUnregistered : AuditActions.CustomerUnregistrationFailed,
+            AuditTargets.Customer, c.Id, RegistrationDetails(c, results));
         return Ok(new { customer = CustomerView.From(c), results });
     }
 
@@ -178,9 +196,46 @@ public sealed class AdminController(
     public async Task<IEnumerable<InboundView>> Inbound([FromQuery] int limit = 100) =>
         (await store.ListInboundAsync(null, null, Math.Clamp(limit, 1, 1000))).Select(InboundView.From);
 
-    private async Task<List<object>> RegisterAsync(Customer c)
+    /// <summary>
+    /// The audit log, newest first. Filter by target (e.g. targetId=cus_...), action, actor (actorId=admin or a
+    /// customer ID) and time (from inclusive, to exclusive). For the next page pass beforeId = the last id returned.
+    /// Kept only when Compass:Storage:Provider is SqlServer.
+    /// </summary>
+    [HttpGet("audit")]
+    public async Task<IActionResult> Audit([FromQuery] string? targetType, [FromQuery] string? targetId, [FromQuery] string? action,
+        [FromQuery] string? actorId, [FromQuery] DateTimeOffset? from, [FromQuery] DateTimeOffset? to, [FromQuery] long? beforeId,
+        [FromQuery] int limit = 100)
     {
-        var results = new List<object>();
+        if (!auditLog.IsEnabled)
+            return Problem("The audit log is kept only when Compass:Storage:Provider is SqlServer.", statusCode: 409);
+        var entries = await auditLog.ListAsync(
+            new AuditQuery(targetType, targetId, action, actorId, from, to, beforeId, Math.Clamp(limit, 1, 1000)));
+        return Ok(entries.Select(AuditView.From));
+    }
+
+    private async Task<List<RegistrationStep>> RegisterAndAuditAsync(Customer c)
+    {
+        var results = await RegisterAsync(c);
+        var ok = c.Registration.LastError is null && c.Registration.SmlRegistered &&
+                 options.Value.Registration.DocumentTypes.All(c.Registration.SmpDocumentTypes.Contains);
+        await audit.RecordAsync(ok ? AuditActions.CustomerRegistered : AuditActions.CustomerRegistrationFailed,
+            AuditTargets.Customer, c.Id, RegistrationDetails(c, results));
+        return results;
+    }
+
+    /// <summary>The outcome without the response bodies (those are in the API response and the customer's lastError).</summary>
+    private static object RegistrationDetails(Customer c, List<RegistrationStep> steps) => new
+    {
+        c.ParticipantId,
+        c.Registration.SmlRegistered,
+        c.Registration.SmpDocumentTypes,
+        error = c.Registration.LastError,
+        steps = steps.Select(s => new { s.Step, s.Success, s.StatusCode })
+    };
+
+    private async Task<List<RegistrationStep>> RegisterAsync(Customer c)
+    {
+        var results = new List<RegistrationStep>();
         if (!registration.IsConfigured)
         {
             c.Registration.LastError = "Registration not configured.";
@@ -195,7 +250,7 @@ public sealed class AdminController(
         if (!c.Registration.SmlRegistered)
         {
             var sml = await registration.RegisterSmlAsync(pid, c.Name, c.ContactEmail);
-            results.Add(new { step = "sml", sml.Success, sml.StatusCode, sml.Body });
+            results.Add(new RegistrationStep("sml", sml.Success, sml.StatusCode, sml.Body));
             c.Registration.SmlRegistered = sml.Success;
             if (!sml.Success) c.Registration.LastError = $"SML: {sml.StatusCode} {sml.Body}";
         }
@@ -206,7 +261,7 @@ public sealed class AdminController(
             {
                 if (c.Registration.SmpDocumentTypes.Contains(docType)) continue;
                 var smp = await registration.RegisterSmpAsync(pid, docType);
-                results.Add(new { step = $"smp {docType}", smp.Success, smp.StatusCode, smp.Body });
+                results.Add(new RegistrationStep($"smp {docType}", smp.Success, smp.StatusCode, smp.Body));
                 if (smp.Success) c.Registration.SmpDocumentTypes.Add(docType);
                 else c.Registration.LastError = $"SMP {docType}: {smp.StatusCode} {smp.Body}";
             }

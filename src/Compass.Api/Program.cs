@@ -52,6 +52,7 @@ if (storage.Provider == StorageProvider.SqlServer)
             $"Compass:Storage:Provider is SqlServer but ConnectionStrings:{StorageOptions.ConnectionStringName} is not set.");
     builder.Services.AddDbContextFactory<CompassDbContext>(o => o.UseSqlServer(connectionString, sql => sql.EnableRetryOnFailure()));
     builder.Services.AddSingleton<ICompassStore, SqlCompassStore>();
+    builder.Services.AddSingleton<IAuditLog, SqlAuditLog>();
     // The background workers query every second; logging each SQL command would flood the log.
     // Failed commands are still logged (as errors).
     builder.Logging.AddFilter(DbLoggerCategory.Database.Command.Name, LogLevel.Warning);
@@ -59,9 +60,12 @@ if (storage.Provider == StorageProvider.SqlServer)
 else
 {
     builder.Services.AddSingleton<ICompassStore, JsonFileStore>();
+    builder.Services.AddSingleton<IAuditLog, NullAuditLog>(); // the audit log needs SQL Server
 }
 
 // ---------- Core services ----------
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<AuditTrail>();
 builder.Services.AddScoped<OutboundService>();
 builder.Services.AddScoped<InboundProcessor>();
 builder.Services.AddScoped<WebhookService>();

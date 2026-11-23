@@ -29,6 +29,9 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
         int DeletedCustomersKept, IReadOnlyList<string> Warnings, IReadOnlyList<string> Errors)
     {
         public bool Success => Outcome is Outcome.Imported or Outcome.DryRunOk;
+
+        /// <summary>Records written (or, in a dry run, that would be written).</summary>
+        public int Total => Customers.Imported + Outbound.Imported + Inbound.Imported + Webhooks.Imported;
     }
 
     /// <summary>What the import wrote, kept to verify it afterwards.</summary>
@@ -68,6 +71,11 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
                 db.ChangeTracker.Clear();
                 await using var tx = await db.Database.BeginTransactionAsync();
                 written = await ImportAsync(db, Copy(customers), Copy(outbound), Copy(inbound), Copy(webhooks), dryRun);
+                if (written.Result.Outcome == Outcome.Imported && written.Result.Total > 0)
+                {
+                    db.AuditLogs.Add(ImportAuditEntry(written.Result, dir));
+                    await db.SaveChangesAsync();
+                }
                 if (written.Result.Outcome == Outcome.Imported) await tx.CommitAsync();
                 else await tx.RollbackAsync();
             });
@@ -82,6 +90,28 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
         Report(result);
         return result;
     }
+
+    /// <summary>The audit entry for an import, written in the same transaction as the data.</summary>
+    private static AuditEntry ImportAuditEntry(Result r, string folder) => new()
+    {
+        ActorType = AuditActors.System,
+        ActorId = JsonImportCommand.Name,
+        Action = AuditActions.DataImported,
+        TargetType = AuditTargets.Data,
+        TargetId = "json",
+        Details = JsonSerializer.Serialize(new
+        {
+            folder,
+            runBy = $@"{Environment.UserDomainName}\{Environment.UserName}",
+            machine = Environment.MachineName,
+            customers = r.Customers.Imported,
+            outbound = r.Outbound.Imported,
+            inbound = r.Inbound.Imported,
+            webhooks = r.Webhooks.Imported,
+            r.DeletedCustomersKept,
+            warnings = r.Warnings.Count
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+    };
 
     private static async Task<Written> ImportAsync(CompassDbContext db, List<Customer> customers, List<OutboundMessage> outbound,
         List<InboundMessage> inbound, List<WebhookDelivery> webhooks, bool dryRun)
