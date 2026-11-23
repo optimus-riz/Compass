@@ -60,6 +60,9 @@ public sealed class OutboundMessage
     public string XheHeaderId { get; set; } = "";
     public string? IdempotencyKey { get; set; }
 
+    /// <summary>Longest Idempotency-Key header accepted (the key is stored and indexed).</summary>
+    public const int MaxIdempotencyKeyLength = 200;
+
     public OutboundStatus Status { get; set; } = OutboundStatus.Queued;
     public int Attempts { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;

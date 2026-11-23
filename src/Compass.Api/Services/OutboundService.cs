@@ -144,8 +144,14 @@ public sealed class OutboundService(ICompassStore store, IOptions<CompassOptions
         QueueAsync(customerId, kind, from, to, documentTypeId, DbnaConstants.NoProcess, document.Root!, documentNumber, null, inReplyTo,
             kind == "message-level-response" ? "Message Level Response" : "Receipt Acknowledgement");
 
-    private async Task<OutboundMessage?> FindIdempotentAsync(Customer customer, string? key) =>
-        string.IsNullOrWhiteSpace(key) ? null : await store.FindOutboundByIdempotencyKeyAsync(customer.Id, key);
+    private async Task<OutboundMessage?> FindIdempotentAsync(Customer customer, string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        if (key.Length > OutboundMessage.MaxIdempotencyKeyLength)
+            throw new OutboundValidationException(
+                $"The Idempotency-Key header is longer than {OutboundMessage.MaxIdempotencyKeyLength} characters.");
+        return await store.FindOutboundByIdempotencyKeyAsync(customer.Id, key);
+    }
 
     private async Task<OutboundMessage> QueueAsync(string customerId, string kind, ParticipantIdentifier sender,
         ParticipantIdentifier receiver, string documentTypeId, string processId, XElement document, string documentNumber,

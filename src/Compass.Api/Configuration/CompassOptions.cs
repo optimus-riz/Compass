@@ -46,8 +46,13 @@ public sealed class CompassOptions
             _ => DbnaConstants.SmlZonePilot
         };
 
-    /// <summary>Folder for the JSON store and stored XML documents.</summary>
+    /// <summary>
+    /// Folder for stored documents (UBL, XHE envelopes and their attachments) and, with the Json
+    /// storage provider, the JSON data files.
+    /// </summary>
     public string DataDirectory { get; set; } = "data";
+
+    public StorageOptions Storage { get; set; } = new();
 
     /// <summary>Publicly reachable base URL of this Compass instance (used in links and docs).</summary>
     public string? PublicBaseUrl { get; set; }
@@ -59,6 +64,32 @@ public sealed class CompassOptions
     public InboundOptions Inbound { get; set; } = new();
     public WebhookOptions Webhooks { get; set; } = new();
     public RegistrationOptions Registration { get; set; } = new();
+}
+
+public enum StorageProvider
+{
+    /// <summary>JSON files in the data directory. Single instance; for development and tests.</summary>
+    Json,
+
+    /// <summary>
+    /// SQL Server through Entity Framework Core, using the connection string "ConnectionStrings:Compass".
+    /// Documents stay as files in the data directory.
+    /// </summary>
+    SqlServer
+}
+
+/// <summary>Section "Compass:Storage": where Compass keeps its data.</summary>
+public sealed class StorageOptions
+{
+    public const string ConnectionStringName = "Compass";
+
+    public StorageProvider Provider { get; set; } = StorageProvider.Json;
+
+    /// <summary>
+    /// SqlServer only: apply pending database migrations when Compass starts. Turn off when a DBA applies
+    /// the migration script instead (dotnet ef migrations script --idempotent).
+    /// </summary>
+    public bool MigrateOnStartup { get; set; } = true;
 }
 
 /// <summary>Who we are on the network: the Access Point (Corner 2 / Corner 3) operated with Compass.</summary>

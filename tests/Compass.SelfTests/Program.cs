@@ -3,6 +3,7 @@
 // Exit code 0 means every check passed.
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -15,11 +16,20 @@ using Compass.Api.Dbna;
 using Compass.Api.Discovery;
 using Compass.Api.Services;
 using Compass.Api.Storage;
+using Compass.Api.Storage.Sql;
 using Compass.Api.Transport;
 using Compass.Api.Ubl;
 using Compass.Api.Xhe;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+
+// As Compass.Api does: invariant culture regardless of this machine's regional settings.
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
 
 var failures = 0;
 var passed = 0;
@@ -624,9 +634,336 @@ await Section("Phase4 gateway bridge request (Compass → /compass/send)", async
     Check("Success report mapped", result.Success && result.As4MessageId == "m1@phase4");
 });
 
+// ---------------------------------------------------------------------------------------------
+// Storage: the same contract checks run against the JSON store and, when COMPASS_TEST_SQL holds a SQL Server
+// connection string (e.g. "Server=.;Trusted_Connection=True;TrustServerCertificate=True"), against SQL Server
+// in a throw-away database that the test creates, migrates and drops.
+async Task StoreContract(string label, ICompassStore store)
+{
+    var t0 = new DateTimeOffset(2026, 11, 20, 10, 15, 30, TimeSpan.FromHours(-5)).AddTicks(1234567);
+
+    // Customers
+    var a = new Customer { Name = "Seller A", ParticipantId = "US:EIN::224466889", ApiKeyHash = "hash-a", ApiKeyPrefix = "cmp_test_aaaa",
+        ContactEmail = "a@example.com", WebhookUrl = "https://a.example/hook", AutoReceiptAcknowledgement = false, CreatedAt = t0,
+        Registration = { SmlRegistered = true, LastAttemptAt = t0, LastError = "none", SmpDocumentTypes = ["t1", "t2", "t3"] } };
+    var b = new Customer { Name = "Buyer B", ParticipantId = "GLN::9977554433221", ApiKeyHash = "hash-b", ApiKeyPrefix = "cmp_test_bbbb",
+        CreatedAt = t0.AddMinutes(1) };
+    await store.SaveCustomerAsync(a);
+    await store.SaveCustomerAsync(b);
+    var ra = await store.GetCustomerAsync(a.Id);
+    Check($"{label}: customer round trip keeps every field", ra is not null && ra.Name == a.Name && ra.ParticipantId == a.ParticipantId &&
+        ra.ContactEmail == a.ContactEmail && ra.ApiKeyHash == a.ApiKeyHash && ra.ApiKeyPrefix == a.ApiKeyPrefix && ra.WebhookUrl == a.WebhookUrl &&
+        ra.WebhookSecret == a.WebhookSecret && ra.AutoReceiptAcknowledgement == false && ra.Active && ra.CreatedAt == t0 &&
+        ra.CreatedAt.Offset == t0.Offset && ra.Registration.SmlRegistered && ra.Registration.LastAttemptAt == t0 &&
+        ra.Registration.LastError == "none" && ra.Registration.SmpDocumentTypes.SequenceEqual(["t1", "t2", "t3"]));
+    Check($"{label}: find by API key hash", (await store.FindCustomerByApiKeyHashAsync("hash-b"))?.Id == b.Id);
+    Check($"{label}: API key hash match is exact", await store.FindCustomerByApiKeyHashAsync("HASH-B") is null);
+    Check($"{label}: find by participant ignores case", (await store.FindCustomerByParticipantAsync("us:ein::224466889"))?.Id == a.Id);
+    Check($"{label}: unknown customer is null", await store.GetCustomerAsync("cus_missing") is null);
+    Check($"{label}: customers listed oldest first", (await store.ListCustomersAsync()).Select(c => c.Id).SequenceEqual([a.Id, b.Id]));
+
+    ra!.Name = "changed but not saved";
+    Check($"{label}: reads are copies", (await store.GetCustomerAsync(a.Id))!.Name == "Seller A");
+
+    ra.Registration.SmpDocumentTypes = ["t3", "t1", "t4", "t5"];
+    ra.Active = false;
+    ra.WebhookUrl = null;
+    await store.SaveCustomerAsync(ra);
+    var grown = await store.GetCustomerAsync(a.Id);
+    Check($"{label}: update keeps the new document type list and order", grown!.Registration.SmpDocumentTypes.SequenceEqual(["t3", "t1", "t4", "t5"]) &&
+        !grown.Active && grown.WebhookUrl is null && grown.Name == "changed but not saved");
+    grown.Registration.SmpDocumentTypes = ["t9"];
+    await store.SaveCustomerAsync(grown);
+    Check($"{label}: shrinking the document type list", (await store.GetCustomerAsync(a.Id))!.Registration.SmpDocumentTypes.SequenceEqual(["t9"]));
+    grown.Registration.SmpDocumentTypes = [];
+    await store.SaveCustomerAsync(grown);
+    Check($"{label}: emptying the document type list", (await store.GetCustomerAsync(a.Id))!.Registration.SmpDocumentTypes.Count == 0);
+
+    // Outbound
+    var o1 = new OutboundMessage { CustomerId = a.Id, SenderId = a.ParticipantId, ReceiverId = b.ParticipantId, DocumentTypeId = "dt",
+        ProcessId = "p", DocumentNumber = "INV-1", IdempotencyKey = "Key-1", CreatedAt = t0, NextAttemptAt = t0 };
+    o1.XheHeaderId = o1.Id;
+    var o2 = new OutboundMessage { CustomerId = a.Id, SenderId = a.ParticipantId, ReceiverId = b.ParticipantId, DocumentTypeId = "dt",
+        ProcessId = "p", Status = OutboundStatus.Retrying, CreatedAt = t0.AddMinutes(1), NextAttemptAt = t0.AddMinutes(10) };
+    o2.XheHeaderId = o2.Id;
+    // A Message Level Response sent by the Access Point itself: no customer, replying to a message that was never stored.
+    var mlr = new OutboundMessage { CustomerId = "", Kind = "message-level-response", SenderId = "US:EIN::301343345", ReceiverId = "US:EIN::999",
+        DocumentTypeId = "mlr", ProcessId = "p", InReplyTo = "a1b2c3d4-0000-1111-2222-333344445555@phase4.sending-access-point.example.com",
+        CreatedAt = t0.AddMinutes(2), NextAttemptAt = t0.AddHours(1) };
+    mlr.XheHeaderId = mlr.Id;
+    await store.SaveOutboundAsync(o1);
+    await store.SaveOutboundAsync(o2);
+    await store.SaveOutboundAsync(mlr);
+    var ro1 = await store.GetOutboundAsync(o1.Id);
+    Check($"{label}: outbound round trip", ro1 is not null && ro1.Status == OutboundStatus.Queued && ro1.CreatedAt == t0 &&
+        ro1.DocumentNumber == "INV-1" && ro1.IdempotencyKey == "Key-1" && ro1.XheHeaderId == o1.Id);
+    Check($"{label}: Access Point MLR (no customer, AS4 id as reply-to) is stored", (await store.GetOutboundAsync(mlr.Id))?.InReplyTo == mlr.InReplyTo);
+    Check($"{label}: idempotency key found", (await store.FindOutboundByIdempotencyKeyAsync(a.Id, "Key-1"))?.Id == o1.Id);
+    Check($"{label}: idempotency key match is exact", await store.FindOutboundByIdempotencyKeyAsync(a.Id, "key-1") is null &&
+        await store.FindOutboundByIdempotencyKeyAsync(b.Id, "Key-1") is null);
+    Check($"{label}: outbound by XHE header (sender ignores case)", (await store.FindOutboundByXheHeaderAsync("us:ein::224466889", o1.Id))?.Id == o1.Id &&
+        await store.FindOutboundByXheHeaderAsync(a.ParticipantId, o1.Id.ToUpperInvariant()) is null);
+    Check($"{label}: outbound listed newest first, per customer", (await store.ListOutboundAsync(a.Id, 10)).Select(m => m.Id).SequenceEqual([o2.Id, o1.Id]));
+    Check($"{label}: outbound list for everyone with a limit", (await store.ListOutboundAsync(null, 2)).Select(m => m.Id).SequenceEqual([mlr.Id, o2.Id]));
+    Check($"{label}: due outbound = queued or retrying and due, soonest first",
+        (await store.GetDueOutboundAsync(t0.AddMinutes(30), 10)).Select(m => m.Id).SequenceEqual([o1.Id, o2.Id]));
+    ro1!.Status = OutboundStatus.Sent;
+    ro1.Attempts = 1;
+    ro1.SentAt = t0.AddSeconds(5);
+    ro1.As4MessageId = "as4-1";
+    ro1.TransportReport = new string('r', 20000);
+    await store.SaveOutboundAsync(ro1);
+    var sent = await store.GetOutboundAsync(o1.Id);
+    Check($"{label}: outbound update overwrites the record", sent!.Status == OutboundStatus.Sent && sent.Attempts == 1 &&
+        sent.SentAt == t0.AddSeconds(5) && sent.As4MessageId == "as4-1" && sent.TransportReport!.Length == 20000);
+    Check($"{label}: sent message is no longer due", (await store.GetDueOutboundAsync(t0.AddDays(1), 10)).All(m => m.Id != o1.Id));
+
+    // Inbound
+    var i1 = new InboundMessage { CustomerId = b.Id, SenderId = a.ParticipantId, ReceiverId = b.ParticipantId, DocumentTypeId = "dt",
+        DocumentNumber = "INV-1", DocumentIssueDate = new DateOnly(2026, 11, 20), XheHeaderId = "xhe-1", Kind = "invoice", ReceivedAt = t0,
+        RelatedOutboundId = o1.Id };
+    var i2 = new InboundMessage { CustomerId = null, SenderId = "US:EIN::999", ReceiverId = "US:EIN::301343345", XheHeaderId = "xhe-2",
+        Kind = "message-level-response", Status = InboundStatus.Delivered, ReceivedAt = t0.AddMinutes(1) };
+    await store.SaveInboundAsync(i1);
+    await store.SaveInboundAsync(i2);
+    var ri1 = await store.GetInboundAsync(i1.Id);
+    Check($"{label}: inbound round trip", ri1 is not null && ri1.DocumentIssueDate == new DateOnly(2026, 11, 20) && ri1.ReceivedAt == t0 &&
+        ri1.RelatedOutboundId == o1.Id && ri1.Kind == "invoice" && ri1.Status == InboundStatus.Received);
+    Check($"{label}: inbound without a customer is stored", (await store.GetInboundAsync(i2.Id))?.CustomerId is null);
+    Check($"{label}: inbound by sender + XHE header", (await store.FindInboundAsync("us:ein::224466889", "xhe-1"))?.Id == i1.Id &&
+        await store.FindInboundAsync("US:EIN::224466889", "XHE-1") is null);
+    Check($"{label}: inbound list filters by customer and status", (await store.ListInboundAsync(b.Id, null, 10)).Single().Id == i1.Id &&
+        (await store.ListInboundAsync(null, InboundStatus.Delivered, 10)).Single().Id == i2.Id &&
+        (await store.ListInboundAsync(null, null, 10)).Select(m => m.Id).SequenceEqual([i2.Id, i1.Id]));
+    ri1!.Status = InboundStatus.Acknowledged;
+    ri1.AcknowledgedAt = t0.AddMinutes(3);
+    await store.SaveInboundAsync(ri1);
+    Check($"{label}: inbound update", (await store.GetInboundAsync(i1.Id))!.Status == InboundStatus.Acknowledged);
+
+    // Webhooks
+    var w1 = new WebhookDelivery { CustomerId = b.Id, EventType = "invoice.received", Payload = "{\"x\":1}", RelatedId = i1.Id,
+        CreatedAt = t0, NextAttemptAt = t0 };
+    var w2 = new WebhookDelivery { CustomerId = b.Id, EventType = "document.acknowledged", Payload = "{}", CreatedAt = t0.AddMinutes(1),
+        NextAttemptAt = t0.AddHours(2) };
+    await store.SaveWebhookAsync(w1);
+    await store.SaveWebhookAsync(w2);
+    var rw = await store.GetWebhookAsync(w1.Id);
+    Check($"{label}: webhook round trip", rw is not null && rw.Payload == "{\"x\":1}" && rw.Status == WebhookStatus.Pending && rw.RelatedId == i1.Id);
+    Check($"{label}: due webhooks", (await store.GetDueWebhooksAsync(t0.AddMinutes(5), 10)).Single().Id == w1.Id);
+    Check($"{label}: webhooks listed newest first", (await store.ListWebhooksAsync(b.Id, 10)).Select(w => w.Id).SequenceEqual([w2.Id, w1.Id]));
+    rw!.Status = WebhookStatus.Delivered;
+    rw.LastStatusCode = 200;
+    await store.SaveWebhookAsync(rw);
+    Check($"{label}: delivered webhook is no longer due", (await store.GetDueWebhooksAsync(t0.AddDays(1), 10)).Single().Id == w2.Id);
+
+    // Documents
+    var bytes = RandomNumberGenerator.GetBytes(4096);
+    await store.SaveDocumentAsync($"{o1.Id}.xhe.xml", bytes);
+    Check($"{label}: documents saved as files and read back", (await store.ReadDocumentAsync($"{o1.Id}.xhe.xml"))!.SequenceEqual(bytes) &&
+        await store.ReadDocumentAsync("missing.xml") is null);
+
+    // Delete
+    await store.DeleteCustomerAsync(b.Id);
+    Check($"{label}: deleted customer is gone from the API", await store.GetCustomerAsync(b.Id) is null &&
+        await store.FindCustomerByApiKeyHashAsync("hash-b") is null && await store.FindCustomerByParticipantAsync(b.ParticipantId) is null &&
+        (await store.ListCustomersAsync()).All(c => c.Id != b.Id));
+    Check($"{label}: deleted customer's messages and webhooks stay", await store.GetInboundAsync(i1.Id) is not null &&
+        (await store.ListWebhooksAsync(b.Id, 10)).Count == 2);
+    var again = new Customer { Name = "Buyer B again", ParticipantId = b.ParticipantId, ApiKeyHash = "hash-b2", ApiKeyPrefix = "cmp_test_cccc" };
+    await store.SaveCustomerAsync(again);
+    Check($"{label}: a deleted customer's participant can be onboarded again", (await store.FindCustomerByParticipantAsync(b.ParticipantId))?.Id == again.Id);
+    await store.DeleteCustomerAsync("cus_missing");
+    Check($"{label}: deleting an unknown customer does nothing", (await store.ListCustomersAsync()).Count == 2);
+}
+
+await Section("Storage: JSON store", async () =>
+{
+    var dir = Path.Combine(Path.GetTempPath(), "compass-selftest-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        await StoreContract("JSON", new JsonFileStore(Options.Create(new CompassOptions { DataDirectory = dir })));
+        var reloaded = new JsonFileStore(Options.Create(new CompassOptions { DataDirectory = dir }));
+        Check("JSON: data survives a restart", (await reloaded.ListCustomersAsync()).Count == 2);
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
+var sqlServer = Environment.GetEnvironmentVariable("COMPASS_TEST_SQL");
+if (string.IsNullOrWhiteSpace(sqlServer))
+{
+    Console.WriteLine("Storage: SQL Server");
+    Console.WriteLine("  SKIP  set COMPASS_TEST_SQL to a SQL Server connection string to run the SQL Server checks");
+}
+else
+{
+    await Section("Storage: SQL Server (EF Core migrations + SqlCompassStore)", async () =>
+    {
+        var csb = new SqlConnectionStringBuilder(sqlServer) { InitialCatalog = "CompassSelfTest_" + Guid.NewGuid().ToString("N")[..12] };
+        var factory = new SelfTestDbFactory(new DbContextOptionsBuilder<CompassDbContext>().UseSqlServer(csb.ConnectionString).Options);
+        var dir = Path.Combine(Path.GetTempPath(), "compass-selftest-" + Guid.NewGuid().ToString("N"));
+        await using var db = factory.CreateDbContext();
+        try
+        {
+            await db.Database.MigrateAsync();
+            Check("SQL Server: migrations create the database", !(await db.Database.GetPendingMigrationsAsync()).Any() &&
+                (await db.Database.GetAppliedMigrationsAsync()).Any());
+            var store = new SqlCompassStore(factory, Options.Create(new CompassOptions { DataDirectory = dir }));
+            await StoreContract("SQL Server", store);
+
+            var refused = false;
+            try { await store.SaveCustomerAsync(new Customer { Name = "dup", ParticipantId = "us:ein::224466889", ApiKeyHash = "hash-dup", ApiKeyPrefix = "p" }); }
+            catch (DbUpdateException) { refused = true; }
+            Check("SQL Server: a second live customer with the same participant is refused by the database", refused);
+
+            refused = false;
+            try { await store.SaveCustomerAsync(new Customer { Name = "dup key", ParticipantId = "DUNS::123456789", ApiKeyHash = "hash-a", ApiKeyPrefix = "p" }); }
+            catch (DbUpdateException) { refused = true; }
+            Check("SQL Server: a duplicate API key hash is refused by the database", refused);
+
+            Check("SQL Server: delete is a soft delete (row kept with DeletedAt)",
+                await db.Customers.CountAsync(c => c.DeletedAt != null) == 1 && await db.Customers.CountAsync() == 3);
+        }
+        finally
+        {
+            await db.Database.EnsureDeletedAsync();
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    });
+}
+
+if (!string.IsNullOrWhiteSpace(sqlServer))
+{
+    await Section("Storage: JSON → SQL Server import (import-json)", async () =>
+    {
+        var csb = new SqlConnectionStringBuilder(sqlServer) { InitialCatalog = "CompassImportTest_" + Guid.NewGuid().ToString("N")[..12] };
+        var factory = new SelfTestDbFactory(new DbContextOptionsBuilder<CompassDbContext>().UseSqlServer(csb.ConnectionString).Options);
+        var dir = Path.Combine(Path.GetTempPath(), "compass-import-" + Guid.NewGuid().ToString("N"));
+        var dir2 = dir + "-conflict";
+        await using var db = factory.CreateDbContext();
+        try
+        {
+            // JSON data written by the JSON store itself, including the awkward cases found in real data.
+            var json = new JsonFileStore(Options.Create(new CompassOptions { DataDirectory = dir }));
+            var t0 = new DateTimeOffset(2026, 11, 10, 9, 0, 0, TimeSpan.Zero).AddTicks(7654321);
+            var a = new Customer { Name = "BLUE OLIVE LLC", ParticipantId = "US:EIN::301343345", ApiKeyHash = "hash-blue", ApiKeyPrefix = "cmp_test_oyjr",
+                CreatedAt = t0, Registration = { SmlRegistered = true, LastAttemptAt = t0, SmpDocumentTypes = ["dt-invoice", "dt-credit", "dt-mlr"] } };
+            var b = new Customer { Name = "Buyer", ParticipantId = "GLN::1200109963131", ApiKeyHash = "hash-buyer", ApiKeyPrefix = "cmp_test_bbbb",
+                WebhookUrl = "https://buyer.example/hook", AutoReceiptAcknowledgement = true, CreatedAt = t0.AddDays(1) };
+            var gone = new Customer { Name = "Deleted later", ParticipantId = "DUNS::116902221", ApiKeyHash = "hash-gone", ApiKeyPrefix = "x", CreatedAt = t0 };
+            foreach (var c in new[] { a, b, gone }) await json.SaveCustomerAsync(c);
+
+            var o1 = new OutboundMessage { CustomerId = a.Id, SenderId = a.ParticipantId, ReceiverId = "DUNS::000000012", DocumentTypeId = "dt-invoice",
+                ProcessId = "p", DocumentNumber = "INV-AVALARA-1", IdempotencyKey = "key-1", Status = OutboundStatus.Sent, Attempts = 1,
+                CreatedAt = t0, NextAttemptAt = t0, SentAt = t0.AddSeconds(3), As4MessageId = "as4@phase4", ReceiverAccessPoint = "AP-X",
+                ReceiverEndpointUrl = "https://ap.example/as4", TransportReport = "{\"overallSuccess\":true}" };
+            o1.XheHeaderId = o1.Id;
+            var o2 = new OutboundMessage { CustomerId = a.Id, SenderId = a.ParticipantId, ReceiverId = "GLN::1200109963131", DocumentTypeId = "dt-invoice",
+                ProcessId = "p", IdempotencyKey = new string('k', 250), Status = OutboundStatus.Failed, LastError = "receiver not found",
+                CreatedAt = t0.AddHours(1), NextAttemptAt = t0.AddHours(1) };
+            o2.XheHeaderId = o2.Id;
+            var mlr = new OutboundMessage { CustomerId = "", Kind = "message-level-response", SenderId = "US:EIN::301343345", ReceiverId = "US:EIN::365060483",
+                DocumentTypeId = "dt-mlr", ProcessId = "p", InReplyTo = "9f1c@peppolsoft.example", CreatedAt = t0.AddHours(2), NextAttemptAt = t0.AddHours(2) };
+            mlr.XheHeaderId = mlr.Id;
+            var oGone = new OutboundMessage { CustomerId = gone.Id, SenderId = gone.ParticipantId, ReceiverId = a.ParticipantId, DocumentTypeId = "dt-invoice",
+                ProcessId = "p", CreatedAt = t0.AddHours(3), NextAttemptAt = t0.AddHours(3) };
+            oGone.XheHeaderId = oGone.Id;
+            foreach (var m in new[] { o1, o2, mlr, oGone }) await json.SaveOutboundAsync(m);
+
+            var i1 = new InboundMessage { CustomerId = a.Id, SenderId = "DUNS::000000012", ReceiverId = a.ParticipantId, Kind = "receipt-acknowledgement",
+                XheHeaderId = "hdr-1", Status = InboundStatus.Delivered, ReceivedAt = t0.AddHours(4), RelatedOutboundId = o1.Id,
+                DocumentIssueDate = new DateOnly(2026, 11, 10) };
+            var i2 = new InboundMessage { CustomerId = a.Id, SenderId = "GLN::1200109963131", ReceiverId = a.ParticipantId, Kind = "receipt-acknowledgement",
+                XheHeaderId = "hdr-2", ReceivedAt = t0.AddHours(5), RelatedOutboundId = "out_does_not_exist" };
+            var i3 = new InboundMessage { CustomerId = null, SenderId = "US:EIN::365060483", ReceiverId = "US:EIN::301343345", Kind = "message-level-response",
+                XheHeaderId = "hdr-3", ReceivedAt = t0.AddHours(6) };
+            foreach (var m in new[] { i1, i2, i3 }) await json.SaveInboundAsync(m);
+
+            var w1 = new WebhookDelivery { CustomerId = b.Id, EventType = "invoice.received", Payload = "{\"a\":1}", Status = WebhookStatus.Delivered,
+                Attempts = 1, LastStatusCode = 200, CreatedAt = t0, NextAttemptAt = t0, DeliveredAt = t0.AddSeconds(1), RelatedId = i1.Id };
+            var wGone = new WebhookDelivery { CustomerId = gone.Id, EventType = "document.sent", Payload = "{}", CreatedAt = t0, NextAttemptAt = t0 };
+            foreach (var w in new[] { w1, wGone }) await json.SaveWebhookAsync(w);
+            await json.DeleteCustomerAsync(gone.Id); // gone from customers.json, history stays
+            var before = Directory.GetFiles(dir).ToDictionary(f => f, f => File.ReadAllBytes(f));
+
+            await db.Database.MigrateAsync();
+            var log = new StringWriter();
+            var importer = new JsonImporter(factory, log);
+
+            var dry = await importer.RunAsync(dir, dryRun: true);
+            Check("Import: dry run checks everything and writes nothing", dry.Outcome == JsonImporter.Outcome.DryRunOk &&
+                dry.Outbound.Imported == 4 && await db.Customers.CountAsync() == 0 && await db.OutboundMessages.CountAsync() == 0, log.ToString());
+
+            log.GetStringBuilder().Clear();
+            var r = await importer.RunAsync(dir, dryRun: false);
+            Check("Import: completes and verifies", r.Outcome == JsonImporter.Outcome.Imported, log.ToString());
+            Check("Import: counts", r.Customers == new JsonImporter.Counts(2, 2, 0) && r.Outbound == new JsonImporter.Counts(4, 4, 0) &&
+                r.Inbound == new JsonImporter.Counts(3, 3, 0) && r.Webhooks == new JsonImporter.Counts(2, 2, 0) && r.DeletedCustomersKept == 1,
+                $"{r.Customers} {r.Outbound} {r.Inbound} {r.Webhooks} kept={r.DeletedCustomersKept}");
+            Check("Import: warns about the over-long key, the broken link and the deleted customer", r.Warnings.Count == 3 &&
+                r.Warnings.Any(w => w.Contains(o2.Id) && w.Contains("Idempotency-Key")) && r.Warnings.Any(w => w.Contains(i2.Id)) &&
+                r.Warnings.Any(w => w.Contains(gone.Id)), string.Join(" | ", r.Warnings));
+            Check("Import: the JSON files were not changed", Directory.GetFiles(dir).Length == before.Count &&
+                before.All(kv => File.ReadAllBytes(kv.Key).SequenceEqual(kv.Value)));
+
+            var sql = new SqlCompassStore(factory, Options.Create(new CompassOptions { DataDirectory = dir }));
+            var blue = await sql.FindCustomerByApiKeyHashAsync("hash-blue");
+            Check("Import: existing API key still finds the customer, with every field", blue is not null && blue.Id == a.Id &&
+                blue.Name == a.Name && blue.CreatedAt == t0 && blue.WebhookSecret == a.WebhookSecret && blue.Registration.SmlRegistered &&
+                blue.Registration.SmpDocumentTypes.SequenceEqual(a.Registration.SmpDocumentTypes));
+            Check("Import: customer found by participant (receiving keeps working)", (await sql.FindCustomerByParticipantAsync("us:ein::301343345"))?.Id == a.Id);
+            var so1 = await sql.GetOutboundAsync(o1.Id);
+            Check("Import: sent invoice keeps status, dates, AS4 id and idempotency key", so1 is not null && so1.Status == OutboundStatus.Sent &&
+                so1.SentAt == o1.SentAt && so1.As4MessageId == "as4@phase4" && (await sql.FindOutboundByIdempotencyKeyAsync(a.Id, "key-1"))?.Id == o1.Id);
+            Check("Import: over-long idempotency key left out, rest of the message kept",
+                await sql.GetOutboundAsync(o2.Id) is { IdempotencyKey: null, Status: OutboundStatus.Failed, LastError: "receiver not found" });
+            Check("Import: Access Point MLR (no customer) imported", (await sql.GetOutboundAsync(mlr.Id))?.InReplyTo == "9f1c@peppolsoft.example");
+            Check("Import: links between messages kept; the broken one removed",
+                (await sql.GetInboundAsync(i1.Id))?.RelatedOutboundId == o1.Id && (await sql.GetInboundAsync(i2.Id))?.RelatedOutboundId is null);
+            Check("Import: deleted customer is kept as deleted, with its history", await sql.GetCustomerAsync(gone.Id) is null &&
+                (await sql.ListWebhooksAsync(gone.Id, 10)).Count == 1 && (await sql.GetOutboundAsync(oGone.Id)) is not null &&
+                await db.Customers.AnyAsync(c => c.Id == gone.Id && c.DeletedAt != null && c.Name == JsonImporter.DeletedPlaceholderName &&
+                                                 c.ParticipantId == gone.ParticipantId));
+            Check("Import: lists come back in the same order as from the JSON store",
+                (await sql.ListOutboundAsync(null, 10)).Select(m => m.Id).SequenceEqual((await json.ListOutboundAsync(null, 10)).Select(m => m.Id)) &&
+                (await sql.ListInboundAsync(a.Id, null, 10)).Select(m => m.Id).SequenceEqual((await json.ListInboundAsync(a.Id, null, 10)).Select(m => m.Id)));
+
+            log.GetStringBuilder().Clear();
+            var again = await importer.RunAsync(dir, dryRun: false);
+            Check("Import: running it again skips everything and changes nothing", again.Outcome == JsonImporter.Outcome.Imported &&
+                again.Customers.Imported + again.Outbound.Imported + again.Inbound.Imported + again.Webhooks.Imported == 0 &&
+                again.Outbound.AlreadyThere == 4 && await db.Customers.CountAsync() == 3, log.ToString());
+
+            // A different customer for a Participant ID that is already live in the database: refused, nothing written.
+            var json2 = new JsonFileStore(Options.Create(new CompassOptions { DataDirectory = dir2 }));
+            await json2.SaveCustomerAsync(new Customer { Name = "Other", ParticipantId = "US:EIN::301343345", ApiKeyHash = "hash-other", ApiKeyPrefix = "p" });
+            var newOne = new Customer { Name = "New", ParticipantId = "DUNS::555555555", ApiKeyHash = "hash-new", ApiKeyPrefix = "p" };
+            await json2.SaveCustomerAsync(newOne);
+            log.GetStringBuilder().Clear();
+            var conflict = await importer.RunAsync(dir2, dryRun: false);
+            Check("Import: a conflicting customer stops the whole import, nothing written",
+                conflict.Outcome == JsonImporter.Outcome.Failed && conflict.Errors.Any(e => e.Contains("US:EIN::301343345")) &&
+                await sql.GetCustomerAsync(newOne.Id) is null, log.ToString());
+
+            log.GetStringBuilder().Clear();
+            Check("Import: a folder without data files is refused",
+                (await importer.RunAsync(Directory.CreateTempSubdirectory("compass-empty-").FullName, dryRun: false)).Outcome == JsonImporter.Outcome.Failed);
+        }
+        finally
+        {
+            await db.Database.EnsureDeletedAsync();
+            foreach (var d in new[] { dir, dir2 }) if (Directory.Exists(d)) Directory.Delete(d, recursive: true);
+        }
+    });
+}
+
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? $"All {passed} checks passed." : $"{failures} check(s) FAILED, {passed} passed.");
 return failures == 0 ? 0 : 1;
+
+sealed class SelfTestDbFactory(DbContextOptions<CompassDbContext> options) : IDbContextFactory<CompassDbContext>
+{
+    public CompassDbContext CreateDbContext() => new(options);
+}
 
 sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
 {

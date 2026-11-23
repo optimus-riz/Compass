@@ -9,7 +9,12 @@
     <Version>0.1.0</Version>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      Not globalization-invariant: Microsoft.Data.SqlClient (SQL Server storage) refuses to run in that mode.
+      Program.cs pins the current culture to the invariant culture instead, so amounts, dates and
+      identifiers are formatted and parsed the same way whatever the server's regional settings.
+    -->
+    <InvariantGlobalization>false</InvariantGlobalization>
 
     <!--
       OpenAPI document at /openapi/v1.json. Needs the Swashbuckle.AspNetCore.SwaggerGen and
@@ -33,6 +38,11 @@
       version once left an older DLL in a publish folder that the new build could not load.
     -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="9.0.23" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.34">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.34" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(CompassOpenApi)' == 'true'">

@@ -57,8 +57,15 @@ certificates or an AS4 gateway.
 ```bash
 dotnet run --project src/Compass.Api              # http://localhost:5080 (Development settings)
 ./scripts/smoke-test.sh                           # end-to-end check (needs curl + jq)
-dotnet run --project tests/Compass.SelfTests      # 70 spec checks (SML hashing, UBL, XHE, SMP signatures …)
+dotnet run --project tests/Compass.SelfTests      # spec and storage checks (SML hashing, UBL, XHE, SMP signatures …)
 ```
+
+> **Storage in Development.** `appsettings.Development.json` uses SQL Server on the local default
+> instance with Windows login (`Server=.;Database=CompassDev`). Compass creates the database and its
+> tables on the first start. Without SQL Server, run with `Compass__Storage__Provider=Json` to keep
+> everything in JSON files under `data/`. To include the SQL Server checks in the self tests, set
+> `COMPASS_TEST_SQL` to a connection string without a database, for example
+> `Server=.;Trusted_Connection=True;TrustServerCertificate=True` (the tests create and drop their own database).
 
 > The API project references Swashbuckle, which serves `/openapi/v1.json`. To leave it out, add
 > `-p:CompassOpenApi=false`. `Microsoft.Bcl.Cryptography` is always required, so restoring packages
@@ -103,7 +110,7 @@ Every call except `/health` and `/` needs one of these headers:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/v1/invoices` | Send a JSON invoice. Returns **202** with the message. Supports the `Idempotency-Key` header. |
+| POST | `/api/v1/invoices` | Send a JSON invoice. Returns **202** with the message. Supports the `Idempotency-Key` header (up to 200 characters). |
 | POST | `/api/v1/invoices/preview` | Check the invoice and return the computed totals and the UBL, without sending. `?format=xml` returns only the UBL. |
 | POST | `/api/v1/documents?receiverId=…` | Send a ready-made UBL document (for example a Core Credit Note) unchanged. Body: XML. |
 | GET | `/api/v1/outbound[/{id}]` | Status of sent messages: `Queued → Sending → Sent`, or `Retrying` / `Failed`. |
@@ -248,9 +255,45 @@ Return any 2xx to confirm. Failed deliveries are retried for about 11 hours.
 5. **Test on Pilot or Test** with another Access Point. Then switch `Compass:Environment` to
    `Production` and the gateway to `dbnalliance.stage=prod`. Compass refuses to start in Production
    with the Loopback transport or with untrusted SMP signers allowed.
-6. **Replace the store.** `JsonFileStore` keeps data in memory and in JSON files, which is fine for
-   one instance. For production, implement `ICompassStore` on a database (EF Core with SQL Server or
-   PostgreSQL) and register it in `Program.cs`.
+6. **Use SQL Server for the data.** Set `Compass:Storage:Provider = SqlServer` and the connection string
+   `ConnectionStrings:Compass` (environment variable `ConnectionStrings__Compass`; never commit it).
+   By default Compass applies database migrations when it starts. To have a DBA apply them instead, set
+   `Compass:Storage:MigrateOnStartup = false` and give them the script from
+   `dotnet ef migrations script --idempotent --project src/Compass.Api`. The default provider is still
+   `Json` (data in memory and JSON files, one instance only), so existing installations keep working
+   until they switch. Documents (UBL, XHE envelopes and their attachments) stay as files in
+   `Compass:DataDirectory` with either provider, so back up that folder as well as the database.
+
+### Moving an existing installation from JSON files to SQL Server
+
+The `import-json` command copies `customers.json`, `outbound.json`, `inbound.json` and `webhooks.json`
+into SQL Server with the same IDs, API key hashes (existing API keys keep working), dates and statuses.
+It only reads the JSON files, skips records that are already in the database (safe to run again), writes
+everything in one transaction (all or nothing) and then reads every record back to verify it.
+Customers deleted earlier that still have messages are kept as deleted customers, so their history
+stays linked. The documents folder is not copied: it stays where it is and is used as before.
+
+1. Put the database settings in the server's `appsettings.Production.json` (or environment variables),
+   but leave `Compass:Storage:Provider` on `Json` for now:
+   ```json
+   { "ConnectionStrings": { "Compass": "Server=.;Database=Compass;Trusted_Connection=True;TrustServerCertificate=True" } }
+   ```
+   With Windows login the IIS application pool identity (for example `IIS AppPool\Compass`) needs a SQL
+   login with rights on the database (db_owner, or db_ddladmin + db_datareader + db_datawriter).
+2. Stop the site (so nothing new arrives during the copy) and back up the data folder.
+3. From the site folder, check first, then import:
+   ```bash
+   dotnet Compass.Api.dll import-json --dry-run
+   dotnet Compass.Api.dll import-json
+   ```
+   It creates the tables if needed, prints the counts (in JSON / imported / already there) and any
+   warnings, and ends with "Import completed and verified". `--from <folder>` reads JSON files from
+   another folder (default: `Compass:DataDirectory`).
+4. Set `Compass:Storage:Provider` to `SqlServer` and start the site. Check that a customer's API key
+   works and that its sent invoices are listed.
+
+To go back, set the provider to `Json` again: the JSON files were not changed. Anything received or
+sent while on SQL Server is only in the database, so go back only right after the switch.
 
 ---
 
@@ -266,10 +309,11 @@ src/Compass.Api/
   Transport/        IAccessPointTransport: Phase4GatewayTransport (production), LoopbackTransport (dev)
   Services/         Outbound queue and dispatcher (AS4-profile retries), inbound processor, webhooks, folder watcher
   Registration/     DBNAlliance SML/SMP mTLS registration API client
-  Storage/          ICompassStore + JsonFileStore
+  Storage/          ICompassStore, JsonFileStore, document files
+  Storage/Sql/      SQL Server store (EF Core): CompassDbContext, SqlCompassStore, Migrations/
   Security/         API key, admin key and gateway token authentication
 gateway/phase4/     phase4 AS4 gateway + Compass bridge (send servlet, inbound forwarder), Dockerfile
-tests/Compass.SelfTests/   Dependency-free test runner (70 checks)
+tests/Compass.SelfTests/   Test runner: spec checks + storage checks (JSON, and SQL Server with COMPASS_TEST_SQL)
 scripts/smoke-test.sh      End-to-end test in Loopback mode
 samples/send-invoice.json  The Core Invoice example from the spec, as Compass JSON
 ```
@@ -293,6 +337,14 @@ samples/send-invoice.json  The Core Invoice example from the spec, as Compass JS
 - **SMP signatures** are checked with .NET `SignedXml`. OASIS SMP 2.0 signs with Canonical XML 1.1,
   which .NET does not ship. Compass maps it to Canonical XML 1.0, which gives identical output for SMP
   documents because they contain no `xml:id` or `xml:base` attributes. The self tests check this.
+- **Storage.** Both stores behave the same; the self tests run one set of checks against each. In SQL
+  Server, deleting a customer is a soft delete: the row and its message history stay, the customer
+  disappears from the API, its key stops working, and its Participant ID can be onboarded again.
+  Documents the Access Point sends itself (Message Level Responses) have no customer, and their
+  "in reply to" may be an AS4 message ID, so those two columns are indexed but not foreign keys.
+- **Culture.** Compass formats and parses amounts, dates and identifiers with the invariant culture,
+  whatever the server's regional settings (`Program.cs`). It no longer runs globalization-invariant,
+  because the SQL Server client library does not support that mode.
 - **Not covered yet:**
   - XHE payload encryption. It's optional in the spec, and encrypted payloads are passed through to the
     customer as-is.

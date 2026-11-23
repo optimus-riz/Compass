@@ -11,14 +11,15 @@ namespace Compass.Api.Storage;
 /// </summary>
 public sealed class JsonFileStore : ICompassStore
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    /// <summary>The JSON format of the data files (also used by the SQL Server import).</summary>
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() }
     };
 
     private readonly string _dir;
-    private readonly string _docDir;
+    private readonly DocumentFiles _documents;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, Customer> _customers;
     private readonly Dictionary<string, OutboundMessage> _outbound;
@@ -28,8 +29,7 @@ public sealed class JsonFileStore : ICompassStore
     public JsonFileStore(IOptions<CompassOptions> options)
     {
         _dir = Path.GetFullPath(options.Value.DataDirectory);
-        _docDir = Path.Combine(_dir, "documents");
-        Directory.CreateDirectory(_docDir);
+        _documents = new DocumentFiles(_dir);
         _customers = Load<Customer>("customers.json", c => c.Id);
         _outbound = Load<OutboundMessage>("outbound.json", m => m.Id);
         _inbound = Load<InboundMessage>("inbound.json", m => m.Id);
@@ -146,19 +146,7 @@ public sealed class JsonFileStore : ICompassStore
         Write(() => { _webhooks[delivery.Id] = Clone(delivery); Persist("webhooks.json", _webhooks); });
 
     // ---- Documents ----
-    public async Task SaveDocumentAsync(string key, byte[] content) =>
-        await File.WriteAllBytesAsync(DocPath(key), content);
+    public Task SaveDocumentAsync(string key, byte[] content) => _documents.SaveAsync(key, content);
 
-    public async Task<byte[]?> ReadDocumentAsync(string key)
-    {
-        var path = DocPath(key);
-        return File.Exists(path) ? await File.ReadAllBytesAsync(path) : null;
-    }
-
-    private string DocPath(string key)
-    {
-        if (key.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || key.Contains(".."))
-            throw new ArgumentException("Invalid document key.", nameof(key));
-        return Path.Combine(_docDir, key);
-    }
+    public Task<byte[]?> ReadDocumentAsync(string key) => _documents.ReadAsync(key);
 }
