@@ -211,7 +211,15 @@ public sealed class SqlCompassStore(IDbContextFactory<CompassDbContext> factory,
     {
         await using var db = await factory.CreateDbContextAsync();
         return await db.WebhookDeliveries.AsNoTracking()
-            .Where(w => w.CustomerId == customerId)
+            .Where(w => w.CustomerId == customerId && w.PartnerId == null)
+            .OrderByDescending(w => w.CreatedAt).ThenByDescending(w => w.Id).Take(limit).ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<WebhookDelivery>> ListPartnerWebhooksAsync(string partnerId, int limit)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        return await db.WebhookDeliveries.AsNoTracking()
+            .Where(w => w.PartnerId == partnerId)
             .OrderByDescending(w => w.CreatedAt).ThenByDescending(w => w.Id).Take(limit).ToListAsync();
     }
 

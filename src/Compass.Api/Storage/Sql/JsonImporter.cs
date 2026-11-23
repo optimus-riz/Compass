@@ -193,7 +193,7 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
         var kept = 0;
         var referenced = outbound.Select(m => (Id: m.CustomerId, Participant: m.SenderId, At: m.CreatedAt))
             .Concat(inbound.Select(m => (Id: m.CustomerId ?? "", Participant: m.ReceiverId, At: m.ReceivedAt)))
-            .Concat(webhooks.Select(w => (Id: w.CustomerId, Participant: "", At: w.CreatedAt)))
+            .Concat(webhooks.Select(w => (Id: w.CustomerId ?? "", Participant: "", At: w.CreatedAt)))
             .Where(r => r.Id.Length > 0 && !customerIds.Contains(r.Id))
             .GroupBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
@@ -261,6 +261,11 @@ public sealed class JsonImporter(IDbContextFactory<CompassDbContext> factory, Te
         foreach (var w in webhooks)
         {
             if (webhookIds.Contains(w.Id)) { webhooksSkipped++; continue; }
+            if (w.PartnerId is { } wp && !partnerIds.Contains(wp))
+            {
+                errors.Add($"Webhook delivery {w.Id}: its partner {wp} is not in partners.json.");
+                continue;
+            }
             db.WebhookDeliveries.Add(w);
             webhookIds.Add(w.Id);
             newWebhooks.Add(w);

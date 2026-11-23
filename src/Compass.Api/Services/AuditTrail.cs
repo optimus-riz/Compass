@@ -76,6 +76,7 @@ public sealed class AuditTrail(IAuditLog log, IHttpContextAccessor http, ILogger
     {
         ["name"] = p.Name,
         ["contactEmail"] = p.ContactEmail,
+        ["webhookUrl"] = p.WebhookUrl,
         ["active"] = p.Active
     };
 

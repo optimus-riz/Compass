@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 
 namespace Compass.Api.Services;
 
-/// <summary>Event types Compass POSTs to a customer's webhook URL.</summary>
+/// <summary>Event types Compass POSTs to a customer's webhook URL (or, for a partner's customers, to the partner's).</summary>
 public static class WebhookEvents
 {
     /// <summary>An invoice addressed to the customer arrived from the DBNAlliance network.</summary>
@@ -37,21 +37,51 @@ public sealed class WebhookService(ICompassStore store, IOptions<CompassOptions>
 
     public CompassOptions Options => options.Value;
 
+    /// <summary>
+    /// Queues an event about a customer. A partner's customer: to the partner's webhook (the customer's own URL
+    /// is not used). Any other customer: to its own webhook. Returns null when there is no URL to send to.
+    /// </summary>
     public async Task<WebhookDelivery?> EnqueueAsync(Customer customer, string eventType, object data, string? relatedId)
     {
-        if (string.IsNullOrWhiteSpace(customer.WebhookUrl))
+        string? partnerId = null;
+        if (customer.PartnerId is { } id)
+        {
+            var partner = await store.GetPartnerAsync(id);
+            if (string.IsNullOrWhiteSpace(partner?.WebhookUrl))
+            {
+                logger.LogDebug("Partner {Partner} of customer {Customer} has no webhook URL; {Event} is only available via the API",
+                    id, customer.Id, eventType);
+                return null;
+            }
+            partnerId = id;
+        }
+        else if (string.IsNullOrWhiteSpace(customer.WebhookUrl))
         {
             logger.LogDebug("Customer {Customer} has no webhook URL; {Event} is only available via the API", customer.Id, eventType);
             return null;
         }
 
-        var delivery = new WebhookDelivery { CustomerId = customer.Id, EventType = eventType, RelatedId = relatedId };
+        return await SaveAsync(new WebhookDelivery { CustomerId = customer.Id, PartnerId = partnerId, EventType = eventType, RelatedId = relatedId },
+            new { id = customer.Id, participantId = customer.ParticipantId }, data);
+    }
+
+    /// <summary>Queues a webhook.test event to a partner's webhook. Returns null when the partner has no URL.</summary>
+    public async Task<WebhookDelivery?> EnqueuePartnerTestAsync(Partner partner)
+    {
+        if (string.IsNullOrWhiteSpace(partner.WebhookUrl)) return null;
+        return await SaveAsync(new WebhookDelivery { PartnerId = partner.Id, EventType = WebhookEvents.Test }, null,
+            new { message = "Hello from Compass" });
+    }
+
+    private async Task<WebhookDelivery> SaveAsync(WebhookDelivery delivery, object? customer, object data)
+    {
         delivery.Payload = JsonSerializer.Serialize(new
         {
             id = delivery.Id,
-            type = eventType,
+            type = delivery.EventType,
             createdAt = delivery.CreatedAt,
             environment = options.Value.Environment.ToString().ToLowerInvariant(),
+            customer, // which customer the event is about (left out of a partner's test event)
             data
         }, Json);
         await store.SaveWebhookAsync(delivery);

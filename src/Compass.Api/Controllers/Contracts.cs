@@ -37,9 +37,10 @@ public sealed record CustomerView(
         c.AutoReceiptAcknowledgement, c.Active, c.CreatedAt, c.Registration, c.PartnerId);
 }
 
-public sealed record PartnerView(string Id, string Name, string? ContactEmail, string ApiKeyPrefix, bool Active, DateTimeOffset CreatedAt)
+public sealed record PartnerView(string Id, string Name, string? ContactEmail, string ApiKeyPrefix, bool Active, DateTimeOffset CreatedAt,
+    string? WebhookUrl)
 {
-    public static PartnerView From(Partner p) => new(p.Id, p.Name, p.ContactEmail, p.ApiKeyPrefix, p.Active, p.CreatedAt);
+    public static PartnerView From(Partner p) => new(p.Id, p.Name, p.ContactEmail, p.ApiKeyPrefix, p.Active, p.CreatedAt, p.WebhookUrl);
 }
 
 /// <summary>Returned once when a partner is created or its key is rotated.</summary>

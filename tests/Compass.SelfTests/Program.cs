@@ -646,13 +646,15 @@ async Task StoreContract(string label, ICompassStore store)
     var t0 = new DateTimeOffset(2026, 11, 20, 10, 15, 30, TimeSpan.FromHours(-5)).AddTicks(1234567);
 
     // Partners
-    var ptn = new Partner { Name = "Optimus", ContactEmail = "it@optimus.example", ApiKeyHash = "hash-ptn", ApiKeyPrefix = "cpk_test_pppp", CreatedAt = t0 };
+    var ptn = new Partner { Name = "Optimus", ContactEmail = "it@optimus.example", ApiKeyHash = "hash-ptn", ApiKeyPrefix = "cpk_test_pppp", CreatedAt = t0,
+        WebhookUrl = "https://optimus.example/compass/events" };
     var ptn2 = new Partner { Name = "Other app", ApiKeyHash = "hash-ptn2", ApiKeyPrefix = "cpk_test_qqqq", CreatedAt = t0.AddMinutes(1) };
     await store.SavePartnerAsync(ptn);
     await store.SavePartnerAsync(ptn2);
     var rp = await store.GetPartnerAsync(ptn.Id);
     Check($"{label}: partner round trip keeps every field", rp is not null && rp.Name == "Optimus" && rp.ContactEmail == ptn.ContactEmail &&
-        rp.ApiKeyHash == "hash-ptn" && rp.ApiKeyPrefix == "cpk_test_pppp" && rp.Active && rp.CreatedAt == t0 && rp.CreatedAt.Offset == t0.Offset);
+        rp.ApiKeyHash == "hash-ptn" && rp.ApiKeyPrefix == "cpk_test_pppp" && rp.Active && rp.CreatedAt == t0 && rp.CreatedAt.Offset == t0.Offset &&
+        rp.WebhookUrl == ptn.WebhookUrl && rp.WebhookSecret == ptn.WebhookSecret && rp.WebhookSecret.StartsWith("whsec_"));
     Check($"{label}: find partner by key hash (exact)", (await store.FindPartnerByApiKeyHashAsync("hash-ptn2"))?.Id == ptn2.Id &&
         await store.FindPartnerByApiKeyHashAsync("HASH-PTN2") is null && await store.GetPartnerAsync("ptn_missing") is null);
     rp!.Active = false;
@@ -779,6 +781,17 @@ async Task StoreContract(string label, ICompassStore store)
     rw.LastStatusCode = 200;
     await store.SaveWebhookAsync(rw);
     Check($"{label}: delivered webhook is no longer due", (await store.GetDueWebhooksAsync(t0.AddDays(1), 10)).Single().Id == w2.Id);
+    var wp1 = new WebhookDelivery { CustomerId = b.Id, PartnerId = ptn.Id, EventType = "invoice.received", Payload = "{}", CreatedAt = t0,
+        Status = WebhookStatus.Delivered };
+    var wp2 = new WebhookDelivery { CustomerId = null, PartnerId = ptn.Id, EventType = "webhook.test", Payload = "{}", CreatedAt = t0.AddMinutes(2),
+        Status = WebhookStatus.Delivered };
+    await store.SaveWebhookAsync(wp1);
+    await store.SaveWebhookAsync(wp2);
+    Check($"{label}: partner deliveries listed for the partner (newest first), a test event has no customer",
+        (await store.ListPartnerWebhooksAsync(ptn.Id, 10)).Select(w => w.Id).SequenceEqual([wp2.Id, wp1.Id]) &&
+        (await store.GetWebhookAsync(wp2.Id)) is { CustomerId: null } && (await store.ListPartnerWebhooksAsync(ptn2.Id, 10)).Count == 0);
+    Check($"{label}: a customer's own delivery list leaves out what went to its partner",
+        (await store.ListWebhooksAsync(b.Id, 10)).Select(w => w.Id).SequenceEqual([w2.Id, w1.Id]));
 
     // Documents
     var bytes = RandomNumberGenerator.GetBytes(4096);
@@ -834,6 +847,44 @@ await Section("Audit trail (no database)", async () =>
     Check("Audit: JSON storage has no audit log", !new NullAuditLog().IsEnabled && (await new NullAuditLog().ListAsync(new AuditQuery())).Count == 0);
 });
 
+await Section("Webhooks: who receives a customer's events", async () =>
+{
+    var dir = Path.Combine(Path.GetTempPath(), "compass-selftest-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var store = new JsonFileStore(Options.Create(new CompassOptions { DataDirectory = dir }));
+        var service = new WebhookService(store, Options.Create(new CompassOptions()), NullLogger<WebhookService>.Instance);
+        var partner = new Partner { Name = "Optimus", ApiKeyHash = "h", ApiKeyPrefix = "p" };
+        await store.SavePartnerAsync(partner);
+        // A partner customer with a URL of its own (set before this rule existed): it must not be used.
+        var buyer = new Customer { Name = "Buyer", ParticipantId = "GLN::1234567890123", PartnerId = partner.Id, WebhookUrl = "https://buyer.example/hook" };
+        var direct = new Customer { Name = "Direct", ParticipantId = "DUNS::123456789", WebhookUrl = "https://direct.example/hook" };
+
+        Check("Partner without a webhook URL: no event queued (the customer's own URL is not used)",
+            await service.EnqueueAsync(buyer, WebhookEvents.InvoiceReceived, new { }, "in_1") is null &&
+            await service.EnqueuePartnerTestAsync(partner) is null);
+
+        partner.WebhookUrl = "https://optimus.example/compass/events";
+        await store.SavePartnerAsync(partner);
+        var d = await service.EnqueueAsync(buyer, WebhookEvents.InvoiceReceived, new { documentNumber = "INV-1" }, "in_1");
+        var payload = System.Text.Json.JsonDocument.Parse(d!.Payload).RootElement;
+        Check("Partner customer's event goes to the partner, saying which customer it is about",
+            d.PartnerId == partner.Id && d.CustomerId == buyer.Id && payload.GetProperty("type").GetString() == "invoice.received" &&
+            payload.GetProperty("customer").GetProperty("id").GetString() == buyer.Id &&
+            payload.GetProperty("customer").GetProperty("participantId").GetString() == buyer.ParticipantId &&
+            payload.GetProperty("data").GetProperty("documentNumber").GetString() == "INV-1", d.Payload);
+
+        var own = await service.EnqueueAsync(direct, WebhookEvents.DocumentSent, new { }, null);
+        Check("Customer without a partner: event goes to its own webhook, as before", own is { PartnerId: null } && own.CustomerId == direct.Id);
+
+        var test = await service.EnqueuePartnerTestAsync(partner);
+        var testPayload = System.Text.Json.JsonDocument.Parse(test!.Payload).RootElement;
+        Check("Partner test event: no customer", test.CustomerId is null && test.PartnerId == partner.Id &&
+            !testPayload.TryGetProperty("customer", out _) && testPayload.GetProperty("type").GetString() == "webhook.test");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
 var sqlServer = Environment.GetEnvironmentVariable("COMPASS_TEST_SQL");
 if (string.IsNullOrWhiteSpace(sqlServer))
 {
@@ -875,6 +926,11 @@ else
             try { await store.SavePartnerAsync(new Partner { Name = "dup", ApiKeyHash = "hash-ptn", ApiKeyPrefix = "p" }); }
             catch (DbUpdateException) { refused = true; }
             Check("SQL Server: a duplicate partner key hash is refused by the database", refused);
+
+            refused = false;
+            try { await store.SaveWebhookAsync(new WebhookDelivery { PartnerId = "ptn_missing", EventType = "webhook.test", Payload = "{}" }); }
+            catch (DbUpdateException) { refused = true; }
+            Check("SQL Server: a webhook delivery to an unknown partner is refused by the database", refused);
 
             Check("SQL Server: delete is a soft delete (row kept with DeletedAt)",
                 await db.Customers.CountAsync(c => c.DeletedAt != null) == 1 && await db.Customers.CountAsync() == 3);
@@ -997,7 +1053,9 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
             var w1 = new WebhookDelivery { CustomerId = b.Id, EventType = "invoice.received", Payload = "{\"a\":1}", Status = WebhookStatus.Delivered,
                 Attempts = 1, LastStatusCode = 200, CreatedAt = t0, NextAttemptAt = t0, DeliveredAt = t0.AddSeconds(1), RelatedId = i1.Id };
             var wGone = new WebhookDelivery { CustomerId = gone.Id, EventType = "document.sent", Payload = "{}", CreatedAt = t0, NextAttemptAt = t0 };
-            foreach (var w in new[] { w1, wGone }) await json.SaveWebhookAsync(w);
+            var wPartner = new WebhookDelivery { CustomerId = b.Id, PartnerId = optimus.Id, EventType = "invoice.received", Payload = "{\"p\":1}",
+                CreatedAt = t0.AddSeconds(5), NextAttemptAt = t0 };
+            foreach (var w in new[] { w1, wGone, wPartner }) await json.SaveWebhookAsync(w);
             await json.DeleteCustomerAsync(gone.Id); // gone from customers.json, history stays
             var before = Directory.GetFiles(dir).ToDictionary(f => f, f => File.ReadAllBytes(f));
 
@@ -1013,7 +1071,7 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
             var r = await importer.RunAsync(dir, dryRun: false);
             Check("Import: completes and verifies", r.Outcome == JsonImporter.Outcome.Imported, log.ToString());
             Check("Import: counts", r.Partners == new JsonImporter.Counts(1, 1, 0) && r.Customers == new JsonImporter.Counts(2, 2, 0) && r.Outbound == new JsonImporter.Counts(4, 4, 0) &&
-                r.Inbound == new JsonImporter.Counts(3, 3, 0) && r.Webhooks == new JsonImporter.Counts(2, 2, 0) && r.DeletedCustomersKept == 1,
+                r.Inbound == new JsonImporter.Counts(3, 3, 0) && r.Webhooks == new JsonImporter.Counts(3, 3, 0) && r.DeletedCustomersKept == 1,
                 $"{r.Customers} {r.Outbound} {r.Inbound} {r.Webhooks} kept={r.DeletedCustomersKept}");
             Check("Import: warns about the over-long key, the broken link and the deleted customer", r.Warnings.Count == 3 &&
                 r.Warnings.Any(w => w.Contains(o2.Id) && w.Contains("Idempotency-Key")) && r.Warnings.Any(w => w.Contains(i2.Id)) &&
@@ -1061,7 +1119,8 @@ if (!string.IsNullOrWhiteSpace(sqlServer))
             await json2.SaveCustomerAsync(newOne);
             log.GetStringBuilder().Clear();
             var conflict = await importer.RunAsync(dir2, dryRun: false);
-            Check("Import: partner and its customer imported, partner key works, link kept",
+            Check("Import: partner and its customer imported, partner key works, link kept; partner webhook deliveries kept",
+                (await sql.ListPartnerWebhooksAsync(optimus.Id, 10)).Single().Id == wPartner.Id &&
                 (await sql.FindPartnerByApiKeyHashAsync("hash-optimus"))?.Id == optimus.Id &&
                 (await sql.ListCustomersAsync(optimus.Id)).Select(c => c.Id).SequenceEqual([b.Id]));
             Check("Import: a conflicting customer stops the whole import, nothing written",

@@ -24,7 +24,7 @@ public sealed class Customer
     public string ApiKeyHash { get; set; } = "";
     public string ApiKeyPrefix { get; set; } = "";
 
-    /// <summary>Where invoice.received and status events are POSTed.</summary>
+    /// <summary>Where invoice.received and status events are POSTed. Not used for a partner's customers: their events go to the partner's webhook.</summary>
     public string? WebhookUrl { get; set; }
     public string WebhookSecret { get; set; } = Ids.Secret("whsec");
 
@@ -52,7 +52,14 @@ public sealed class Partner
     public string ApiKeyHash { get; set; } = "";
     public string ApiKeyPrefix { get; set; } = "";
 
-    /// <summary>A disabled partner's key stops working. Its customers' own API keys keep working.</summary>
+    /// <summary>
+    /// Where Compass POSTs the events of all this partner's customers (invoice.received, document.sent, ...).
+    /// Each event says which customer it is about. Customers of a partner have no webhook of their own.
+    /// </summary>
+    public string? WebhookUrl { get; set; }
+    public string WebhookSecret { get; set; } = Ids.Secret("whsec");
+
+    /// <summary>A disabled partner's key stops working. Its customers' own API keys and its webhook keep working.</summary>
     public bool Active { get; set; } = true;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
@@ -140,7 +147,13 @@ public enum WebhookStatus { Pending, Delivered, Failed }
 public sealed class WebhookDelivery
 {
     public string Id { get; set; } = Ids.New("evt");
-    public string CustomerId { get; set; } = "";
+
+    /// <summary>The customer the event is about; null only for a partner's webhook.test event.</summary>
+    public string? CustomerId { get; set; }
+
+    /// <summary>Set when the event goes to a partner's webhook instead of the customer's own.</summary>
+    public string? PartnerId { get; set; }
+
     public string EventType { get; set; } = "";
     public string Payload { get; set; } = "";
     public string? RelatedId { get; set; }

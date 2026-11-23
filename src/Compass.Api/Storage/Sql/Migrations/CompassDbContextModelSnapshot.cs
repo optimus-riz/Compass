@@ -306,6 +306,15 @@ namespace Compass.Api.Storage.Sql.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("WebhookSecret")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(128)");
+
+                    b.Property<string>("WebhookUrl")
+                        .HasColumnType("nvarchar(max)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ApiKeyHash")
@@ -439,7 +448,6 @@ namespace Compass.Api.Storage.Sql.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.Property<string>("CustomerId")
-                        .IsRequired()
                         .HasMaxLength(64)
                         .IsUnicode(false)
                         .HasColumnType("varchar(64)")
@@ -462,6 +470,12 @@ namespace Compass.Api.Storage.Sql.Migrations
                     b.Property<DateTimeOffset>("NextAttemptAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("PartnerId")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
                     b.Property<string>("Payload")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -477,6 +491,8 @@ namespace Compass.Api.Storage.Sql.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CustomerId", "CreatedAt");
+
+                    b.HasIndex("PartnerId", "CreatedAt");
 
                     b.HasIndex("Status", "NextAttemptAt");
 
@@ -513,8 +529,12 @@ namespace Compass.Api.Storage.Sql.Migrations
                     b.HasOne("Compass.Api.Storage.Sql.CustomerRow", null)
                         .WithMany()
                         .HasForeignKey("CustomerId")
-                        .OnDelete(DeleteBehavior.NoAction)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("Compass.Api.Storage.Partner", null)
+                        .WithMany()
+                        .HasForeignKey("PartnerId")
+                        .OnDelete(DeleteBehavior.NoAction);
                 });
 
             modelBuilder.Entity("Compass.Api.Storage.Sql.CustomerRow", b =>

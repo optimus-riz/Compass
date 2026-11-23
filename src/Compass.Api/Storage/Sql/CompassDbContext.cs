@@ -35,6 +35,7 @@ public sealed class CompassDbContext(DbContextOptions<CompassDbContext> options)
             e.Property(p => p.Name).IsRequired();
             e.Property(p => p.ApiKeyHash).HasMaxLength(128).IsUnicode(false).UseCollation(ExactCollation).IsRequired();
             e.Property(p => p.ApiKeyPrefix).HasMaxLength(64).IsRequired();
+            e.Property(p => p.WebhookSecret).HasMaxLength(128).IsUnicode(false).IsRequired();
             e.HasIndex(p => p.ApiKeyHash).IsUnique();
             e.HasIndex(p => p.CreatedAt);
         });
@@ -123,15 +124,19 @@ public sealed class CompassDbContext(DbContextOptions<CompassDbContext> options)
             e.ToTable("WebhookDeliveries");
             e.HasKey(w => w.Id);
             Id(e.Property(w => w.Id));
-            Id(e.Property(w => w.CustomerId)).IsRequired();
+            // Null only for a partner's webhook.test event (it is about no customer).
+            Id(e.Property(w => w.CustomerId));
+            Id(e.Property(w => w.PartnerId));
             e.Property(w => w.EventType).HasMaxLength(100).IsRequired();
             e.Property(w => w.Payload).IsRequired();
             e.Property(w => w.Status).HasConversion<string>().HasMaxLength(32);
 
             e.HasOne<CustomerRow>().WithMany().HasForeignKey(w => w.CustomerId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<Partner>().WithMany().HasForeignKey(w => w.PartnerId).OnDelete(DeleteBehavior.NoAction);
 
             e.HasIndex(w => new { w.Status, w.NextAttemptAt });
             e.HasIndex(w => new { w.CustomerId, w.CreatedAt });
+            e.HasIndex(w => new { w.PartnerId, w.CreatedAt });
         });
 
         b.Entity<AuditEntry>(e =>

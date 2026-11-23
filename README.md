@@ -183,11 +183,15 @@ Add `invoice.attachments` to send files with the invoice. Compass then sends a D
 | POST | `/api/v1/inbox/{id}/ack` | Mark as processed and send a DBNAlliance **Receipt Acknowledgement** to the sender. |
 | PUT | `/api/v1/me/webhook` | Set or rotate the webhook URL and secret. `POST /api/v1/me/webhook/test` sends a test event. |
 
+A partner's customers have no webhook of their own: their events go to the partner's webhook (see
+*Partners* below and [docs/partner-webhooks.md](docs/partner-webhooks.md)).
+
 An `invoice.received` event looks like this:
 
 ```json
 {
   "id": "evt_…", "type": "invoice.received", "createdAt": "2026-11-02T07:38:38Z", "environment": "pilot",
+  "customer": { "id": "cus_…", "participantId": "GLN::9977554433221" },
   "data": {
     "inboundId": "in_…", "kind": "invoice",
     "senderId": "US:EIN::224466889", "receiverId": "GLN::9977554433221",
@@ -261,6 +265,19 @@ Admin (you)  ──creates──▶  Partner (e.g. Optimus, one partner key)
 3. **Each customer sends and receives with its own API key** (`X-Api-Key`), exactly like a customer you
    onboard yourself. The partner stores one key per customer and uses the merchant's key when the
    merchant sends.
+4. **The partner receives its customers' events on one webhook.** Compass POSTs every event of every
+   customer of the partner (`invoice.received` for its buyers, `document.sent`, `document.failed`,
+   `document.acknowledged`, `document.rejected` for its merchants) to the partner's URL, signed with the
+   partner's secret. Each event's `customer` says which customer it is about. The partner app then
+   notifies its own users (in-app, email, SMS, push).
+
+   | Method | Path | Purpose |
+   |---|---|---|
+   | PUT | `/api/v1/partner/webhook` | Set the URL (`""` turns it off) and get the signing secret; `"rotateSecret": true` issues a new one. |
+   | POST | `/api/v1/partner/webhook/test` | Send a `webhook.test` event. |
+   | GET | `/api/v1/partner/webhook/deliveries` | The last deliveries and their status. |
+
+   Example requests the partner app receives, and a sample receiver: [docs/partner-webhooks.md](docs/partner-webhooks.md).
 
 Rules Compass enforces:
 - A partner sees and changes **only its own customers**. Anyone else's customer answers 404, as if it
@@ -272,7 +289,11 @@ Rules Compass enforces:
 - **Disabling a partner** stops the partner key only. Its customers keep sending and receiving with
   their own keys, so invoices do not stop unexpectedly. To stop a customer, set it inactive (`PATCH
   … {"active": false}`) or delete it.
-- Customers you create with the admin key have no partner, and only you manage them.
+- A partner's customers have **no webhook of their own**: a `webhookUrl` for them is refused (400),
+  and `PUT /api/v1/me/webhook` answers 409. Their events go only to the partner's webhook.
+- Disabling a partner does not stop its webhook: its customers' events keep arriving.
+- Customers you create with the admin key have no partner, and only you manage them. They keep their
+  own webhook.
 - Everything a partner does is in the audit log with the partner as the actor (`actorId=ptn_…`).
 
 The Postman collection `postman/Compass Partner API.postman_collection.json` walks through the whole
@@ -292,7 +313,7 @@ IP address. Entries are only ever added; there is no API to change or delete the
 | `customer.key_rotated` | Admin or partner issues a new API key (only the display prefixes are recorded). |
 | `customer.registered` / `customer.registration_failed` | SML/SMP registration, with each step's result. |
 | `customer.unregistered` / `customer.unregistration_failed` | SML/SMP removal, with each step's result. |
-| `partner.created` / `partner.updated` | Admin creates a partner or changes its name or contact email. |
+| `partner.created` / `partner.updated` | Admin creates a partner or changes its name or contact email, or the partner changes its webhook URL or secret (`PUT /api/v1/partner/webhook`; a new secret appears only as `"rotated"`). |
 | `partner.disabled` / `partner.enabled` | Admin turns the partner key off or on again. |
 | `partner.key_rotated` | Admin issues a new partner key (only the display prefixes are recorded). |
 | `data.imported_from_json` | `import-json` copied data into SQL Server (who ran it, on which machine, how many records). |
@@ -398,6 +419,7 @@ src/Compass.Api/
   Storage/          ICompassStore, JsonFileStore, document files, audit log interface (AuditLog.cs)
   Storage/Sql/      SQL Server store (EF Core): CompassDbContext, SqlCompassStore, SqlAuditLog, JsonImporter, Migrations/
   Security/         API key, admin key and gateway token authentication
+docs/partner-webhooks.md   What a partner app receives on its webhook: every event, with examples, and a sample receiver
 gateway/phase4/     phase4 AS4 gateway + Compass bridge (send servlet, inbound forwarder), Dockerfile
 tests/Compass.SelfTests/   Test runner: spec checks + storage checks (JSON, and SQL Server with COMPASS_TEST_SQL)
 scripts/smoke-test.sh      End-to-end test in Loopback mode

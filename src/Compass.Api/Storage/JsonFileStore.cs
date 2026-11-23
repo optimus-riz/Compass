@@ -153,7 +153,12 @@ public sealed class JsonFileStore : ICompassStore
 
     public Task<IReadOnlyList<WebhookDelivery>> ListWebhooksAsync(string customerId, int limit) =>
         Read<IReadOnlyList<WebhookDelivery>>(() => _webhooks.Values
-            .Where(w => w.CustomerId == customerId)
+            .Where(w => w.CustomerId == customerId && w.PartnerId == null)
+            .OrderByDescending(w => w.CreatedAt).Take(limit).Select(Clone).ToList());
+
+    public Task<IReadOnlyList<WebhookDelivery>> ListPartnerWebhooksAsync(string partnerId, int limit) =>
+        Read<IReadOnlyList<WebhookDelivery>>(() => _webhooks.Values
+            .Where(w => w.PartnerId == partnerId)
             .OrderByDescending(w => w.CreatedAt).Take(limit).Select(Clone).ToList());
 
     public Task<WebhookDelivery?> GetWebhookAsync(string id) =>

@@ -129,6 +129,7 @@ public sealed class MeController(ICompassStore store, WebhookService webhooks, A
     public async Task<IActionResult> SetWebhook([FromBody] WebhookConfigRequest request)
     {
         var c = (await store.GetCustomerAsync(User.CustomerId()))!;
+        if (c.PartnerId is not null) return Conflict(new { error = CustomerManagementController.PartnerWebhookOnly });
         if (!string.IsNullOrWhiteSpace(request.Url) && !Uri.TryCreate(request.Url, UriKind.Absolute, out _))
             return BadRequest(new { error = "url must be an absolute URL." });
         var before = AuditTrail.Snapshot(c);
@@ -146,6 +147,7 @@ public sealed class MeController(ICompassStore store, WebhookService webhooks, A
     public async Task<IActionResult> TestWebhook()
     {
         var c = (await store.GetCustomerAsync(User.CustomerId()))!;
+        if (c.PartnerId is not null) return Conflict(new { error = CustomerManagementController.PartnerWebhookOnly });
         var delivery = await webhooks.EnqueueAsync(c, WebhookEvents.Test, new { message = "Hello from Compass" }, null);
         return delivery is null ? BadRequest(new { error = "No webhook URL configured." }) : Accepted(new { deliveryId = delivery.Id });
     }

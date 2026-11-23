@@ -53,6 +53,8 @@ public abstract class CustomerManagementController(
             return Conflict(new { error = $"A customer with Participant ID {pid} already exists." });
         if (!IsValidWebhookUrl(request.WebhookUrl))
             return BadRequest(new { error = "webhookUrl must be an absolute URL." });
+        if (PartnerScope is not null && !string.IsNullOrEmpty(request.WebhookUrl))
+            return BadRequest(new { error = PartnerWebhookOnly });
 
         var (key, hash, prefix) = ApiKeyAuthenticationHandler.NewApiKey(Options.Environment);
         var customer = new Customer
@@ -88,6 +90,8 @@ public abstract class CustomerManagementController(
         var c = await FindCustomerAsync(id);
         if (c is null) return NotFound();
         if (!IsValidWebhookUrl(request.WebhookUrl)) return BadRequest(new { error = "webhookUrl must be an absolute URL (or \"\" to remove it)." });
+        if (c.PartnerId is not null && !string.IsNullOrEmpty(request.WebhookUrl))
+            return BadRequest(new { error = PartnerWebhookOnly });
         var before = AuditTrail.Snapshot(c);
         if (request.Name is not null) c.Name = request.Name;
         if (request.ContactEmail is not null) c.ContactEmail = request.ContactEmail;
@@ -167,6 +171,10 @@ public abstract class CustomerManagementController(
             AuditTargets.Customer, c.Id, RegistrationDetails(c, results));
         return Ok(new { customer = CustomerView.From(c), results });
     }
+
+    /// <summary>Why a partner's customer cannot have its own webhook URL.</summary>
+    internal const string PartnerWebhookOnly =
+        "A partner's customers have no webhook of their own: their events go to the partner's webhook (PUT /api/v1/partner/webhook).";
 
     private static bool IsValidWebhookUrl(string? url) =>
         string.IsNullOrEmpty(url) || Uri.TryCreate(url, UriKind.Absolute, out _);

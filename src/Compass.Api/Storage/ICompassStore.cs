@@ -39,7 +39,10 @@ public interface ICompassStore
 
     // Webhooks
     Task<IReadOnlyList<WebhookDelivery>> GetDueWebhooksAsync(DateTimeOffset now, int max);
+    /// <summary>Deliveries to the customer's own webhook (not those sent to its partner), newest first.</summary>
     Task<IReadOnlyList<WebhookDelivery>> ListWebhooksAsync(string customerId, int limit);
+    /// <summary>Deliveries to the partner's webhook, newest first.</summary>
+    Task<IReadOnlyList<WebhookDelivery>> ListPartnerWebhooksAsync(string partnerId, int limit);
     Task<WebhookDelivery?> GetWebhookAsync(string id);
     Task SaveWebhookAsync(WebhookDelivery delivery);
 
