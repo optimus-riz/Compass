@@ -67,9 +67,9 @@ dotnet run --project tests/Compass.SelfTests      # spec and storage checks (SML
 > `COMPASS_TEST_SQL` to a connection string without a database, for example
 > `Server=.;Trusted_Connection=True;TrustServerCertificate=True` (the tests create and drop their own database).
 
-> The API project references Swashbuckle, which serves `/openapi/v1.json`. To leave it out, add
-> `-p:CompassOpenApi=false`. `Microsoft.Bcl.Cryptography` is always required, so restoring packages
-> needs NuGet access either way.
+> **API reference:** open `http://localhost:5080/scalar` (see *API reference page* in section 3). It comes
+> from Swashbuckle and Scalar. To build without them, add `-p:CompassOpenApi=false`.
+> `Microsoft.Bcl.Cryptography` is always required, so restoring packages needs NuGet access either way.
 
 Step by step:
 
@@ -98,7 +98,7 @@ curl localhost:5080/dev/webhook-sink
 
 ## 3. The API
 
-Every call except `/health` and `/` needs one of these headers:
+Every call except `/health`, `/` and the API reference (`/scalar`, `/openapi/…`) needs one of these headers:
 
 | Caller | Header | Can use |
 |---|---|---|
@@ -106,6 +106,25 @@ Every call except `/health` and `/` needs one of these headers:
 | A partner (application) | `X-Partner-Key: cpk_…` | `/api/v1/partner/*` (only its own customers), `/lookup` |
 | You (operator) | `X-Admin-Key` | `/api/v1/admin/*`, `/lookup` |
 | AS4 gateway | `X-Gateway-Token` | `/api/v1/network/inbound` |
+
+### API reference page
+
+`/scalar` is an interactive reference of the API, generated from the code: every endpoint, what it
+accepts and returns, and a **Test Request** button. To try a request, open *Authentication* on the page,
+enter a key, and send. It has two documents:
+
+| Document | Where | Contains |
+|---|---|---|
+| **Customers and partners** (`/openapi/v1.json`) | every environment, also on the server | Sending, inbox, the customer's own account and webhook, the partner API, lookup. This is the one to share with partner developers (for example Optimus). No admin endpoints and no admin key. |
+| **Full** (`/openapi/full.json`) | **Development only**; 404 everywhere else | Everything, including the admin API and the endpoint the AS4 gateway calls. |
+
+On a live server, *Test Request* sends **real** requests: with a real key it creates real customers and
+sends real invoices. Use a test customer or the Test network for trying things out, and never enter the
+admin key on the server's page. The page loads nothing from other sites: the Scalar files are served by
+Compass itself, and Scalar's AI chat, telemetry and developer toolbar are turned off.
+
+The text on the page comes from the `///` comments on the controllers: the first sentence is the title,
+the rest the description. Keep them current when you change an endpoint.
 
 ### Sending
 
@@ -406,6 +425,7 @@ sent while on SQL Server is only in the database, so go back only right after th
 
 ```
 src/Compass.Api/
+  ApiDocs.cs        API reference: the OpenAPI documents (public and Development-only full) and the Scalar page
   Controllers/      REST endpoints (invoices, inbox, network webhook, lookup, admin, partner, dev webhook sink);
                     CustomerManagementController holds the customer endpoints shared by admin and partner
   Dbna/             Spec constants, Participant ID rules, SML DNS-name hashing, the 204 identifier schemes

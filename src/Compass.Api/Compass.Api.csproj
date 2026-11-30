@@ -17,8 +17,9 @@
     <InvariantGlobalization>false</InvariantGlobalization>
 
     <!--
-      OpenAPI document at /openapi/v1.json. Needs the Swashbuckle.AspNetCore.SwaggerGen and
-      Swashbuckle.AspNetCore.Swagger NuGet packages.
+      OpenAPI documents (/openapi/v1.json, and /openapi/full.json in Development) and the Scalar API
+      reference page (/scalar). Needs the Swashbuckle.AspNetCore.SwaggerGen, Swashbuckle.AspNetCore.Swagger
+      and Scalar.AspNetCore NuGet packages.
       Build with -p:CompassOpenApi=false to leave them out.
     -->
     <CompassOpenApi Condition="'$(CompassOpenApi)' == ''">true</CompassOpenApi>
@@ -48,6 +49,8 @@
   <ItemGroup Condition="'$(CompassOpenApi)' == 'true'">
     <PackageReference Include="Swashbuckle.AspNetCore.Swagger" Version="6.9.0" />
     <PackageReference Include="Swashbuckle.AspNetCore.SwaggerGen" Version="6.9.0" />
+    <!-- API reference pages (/scalar). 2.x is the last line that supports net8.0; 3.x needs net10. -->
+    <PackageReference Include="Scalar.AspNetCore" Version="2.21.0" />
   </ItemGroup>
 
 </Project>

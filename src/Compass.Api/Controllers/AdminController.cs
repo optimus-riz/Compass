@@ -60,6 +60,7 @@ public sealed class AdminController(
 
     // ---------- Partners ----------
 
+    /// <summary>All partners, oldest first.</summary>
     [HttpGet("partners")]
     public async Task<IEnumerable<PartnerView>> ListPartners() =>
         (await Store.ListPartnersAsync()).Select(PartnerView.From);
@@ -81,6 +82,7 @@ public sealed class AdminController(
         return CreatedAtAction(nameof(GetPartner), new { id = partner.Id }, new PartnerCredentials(PartnerView.From(partner), key));
     }
 
+    /// <summary>One partner, with its webhook URL (never its key or webhook secret).</summary>
     [HttpGet("partners/{id}")]
     public async Task<IActionResult> GetPartner(string id) =>
         await Store.GetPartnerAsync(id) is { } p ? Ok(PartnerView.From(p)) : NotFound();

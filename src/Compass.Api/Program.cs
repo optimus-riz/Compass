@@ -1,3 +1,6 @@
+#if COMPASS_OPENAPI
+using Compass.Api;
+#endif
 using System.Globalization;
 using System.Text.Json.Serialization;
 using Compass.Api.Configuration;
@@ -118,9 +121,8 @@ builder.Services.AddControllers()
 builder.Services.AddProblemDetails();
 builder.Services.AddHealthChecks();
 #if COMPASS_OPENAPI
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(o =>
-    o.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo { Title = "Compass.Api", Version = "v1" }));
+// API reference at /scalar. The full document (admin + gateway endpoints) exists only in Development.
+builder.Services.AddCompassApiDocs(includeFull: builder.Environment.IsDevelopment());
 #endif
 
 var app = builder.Build();
@@ -138,7 +140,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 #if COMPASS_OPENAPI
-app.UseSwagger(o => o.RouteTemplate = "openapi/{documentName}.json"); // /openapi/v1.json
+app.MapCompassApiDocs(includeFull: app.Environment.IsDevelopment());
 #endif
 app.MapControllers();
 app.MapHealthChecks("/health");
@@ -149,8 +151,13 @@ app.MapGet("/", (IOptions<CompassOptions> o, IAccessPointTransport t) => Results
     environment = o.Value.Environment.ToString(),
     smlZone = o.Value.SmlZone,
     transport = t.Name,
-    docs = "/openapi/v1.json"
-})).AllowAnonymous();
+#if COMPASS_OPENAPI
+    docs = "/scalar",
+    openApi = "/openapi/v1.json"
+#else
+    docs = (string?)null
+#endif
+})).AllowAnonymous().ExcludeFromDescription();
 
 app.Run();
 return 0;

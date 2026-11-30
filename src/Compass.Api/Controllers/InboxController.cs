@@ -24,6 +24,7 @@ public sealed class InboxController(ICompassStore store, InboundProcessor inboun
     public async Task<IEnumerable<InboundView>> List([FromQuery] InboundStatus? status, [FromQuery] int limit = 50) =>
         (await store.ListInboundAsync(User.CustomerId(), status, Math.Clamp(limit, 1, 500))).Select(InboundView.From);
 
+    /// <summary>One received document: sender, document number, status and dates.</summary>
     [HttpGet("{id}")]
     [ProducesResponseType<InboundView>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Get(string id) =>
@@ -120,6 +121,7 @@ public sealed class InboxController(ICompassStore store, InboundProcessor inboun
 [Produces("application/json")]
 public sealed class MeController(ICompassStore store, WebhookService webhooks, AuditTrail audit) : ControllerBase
 {
+    /// <summary>Your customer profile: name, Participant ID, webhook URL and network registration.</summary>
     [HttpGet]
     public async Task<IActionResult> Get() =>
         await store.GetCustomerAsync(User.CustomerId()) is { } c ? Ok(CustomerView.From(c)) : NotFound();

@@ -80,10 +80,15 @@ public abstract class CustomerManagementController(
             new CustomerCredentials(CustomerView.From(customer), key, customer.WebhookSecret));
     }
 
+    /// <summary>One customer.</summary>
     [HttpGet("customers/{id}")]
     public async Task<IActionResult> GetCustomer(string id) =>
         await FindCustomerAsync(id) is { } c ? Ok(CustomerView.From(c)) : NotFound();
 
+    /// <summary>
+    /// Change a customer: name, contact email, webhook URL, receipt setting or active flag. Only the fields you send
+    /// change. A partner's customers cannot have a webhook URL (their events go to the partner's webhook).
+    /// </summary>
     [HttpPatch("customers/{id}")]
     public async Task<IActionResult> UpdateCustomer(string id, [FromBody] UpdateCustomerRequest request)
     {
@@ -104,6 +109,7 @@ public abstract class CustomerManagementController(
         return Ok(CustomerView.From(c));
     }
 
+    /// <summary>Delete a customer: its API key stops working at once. Its messages stay in the history.</summary>
     [HttpDelete("customers/{id}")]
     public async Task<IActionResult> DeleteCustomer(string id)
     {
