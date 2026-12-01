@@ -80,6 +80,13 @@ public sealed class InvoiceDto
 
     /// <summary>Totals. Computed by Compass when sending; read from the document when receiving.</summary>
     public TotalsDto? Totals { get; set; }
+
+    /// <summary>
+    /// Files sent with the invoice (timesheets, proof of delivery, a PDF copy of the invoice, ...). When present,
+    /// Compass sends a DBNAlliance Extended Invoice instead of a Core Invoice; see SendInvoiceRequest.AttachmentMode.
+    /// On received invoices this lists the attachments without their content (see each DownloadUrl).
+    /// </summary>
+    public List<AttachmentDto>? Attachments { get; set; }
 }
 
 public sealed class PartyDto
@@ -147,7 +154,10 @@ public sealed class DeliveryDto
 
 public sealed class PaymentDto
 {
-    /// <summary>X12 payment method type code (cbc:PaymentMeansCode), e.g. "T".</summary>
+    /// <summary>
+    /// X12 payment method type code (cbc:PaymentMeansCode), e.g. "30" (credit transfer) or "31" (debit transfer).
+    /// Allowed values: CodeLists.IsPaymentMeans. "ZZ" (mutually defined) when empty.
+    /// </summary>
     public string? MeansCode { get; set; }
 
     /// <summary>Remittance reference the payer should quote (cbc:PaymentID).</summary>

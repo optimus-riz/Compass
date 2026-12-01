@@ -43,6 +43,48 @@ public static class DbnaConstants
     public const string DocTypeInvoiceStatus =
         "urn:oasis:names:specification:ubl:schema:xsd:DocumentStatus-2::DocumentStatus##DBNAlliance-1.0-data-invoicestatus";
 
+    // ---- Other spellings of the response document types ----
+    // Some Access Points register the responses without "data-" and with a lowercase "dbnalliance" (Avalara's
+    // Test SMP, November 2026), and the Receipt Acknowledgement profile's own example writes
+    // "receipt-acknowledgement". Compass accepts all of them and sends whichever one the receiver registered.
+    private const string ApplicationResponsePrefix =
+        "urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2::ApplicationResponse##";
+
+    public const string DocTypeReceiptAcknowledgementAlt = ApplicationResponsePrefix + "dbnalliance-1.0-receiptacknowledgement";
+    public const string DocTypeMessageLevelResponseAlt = ApplicationResponsePrefix + "dbnalliance-1.0-messagelevelresponse";
+
+    public static readonly IReadOnlyList<string> ReceiptAcknowledgementSpellings =
+    [
+        DocTypeReceiptAcknowledgement, DocTypeReceiptAcknowledgementAlt,
+        ApplicationResponsePrefix + "DBNAlliance-1.0-data-receipt-acknowledgement"
+    ];
+
+    public static readonly IReadOnlyList<string> MessageLevelResponseSpellings =
+        [DocTypeMessageLevelResponse, DocTypeMessageLevelResponseAlt];
+
+    public static bool IsReceiptAcknowledgement(string? documentTypeId) => Matches(ReceiptAcknowledgementSpellings, documentTypeId);
+
+    public static bool IsMessageLevelResponse(string? documentTypeId) => Matches(MessageLevelResponseSpellings, documentTypeId);
+
+    /// <summary>Every accepted spelling of a document type, the profile's spelling first.</summary>
+    public static IReadOnlyList<string> SpellingsOf(string documentTypeId) =>
+        IsReceiptAcknowledgement(documentTypeId) ? ReceiptAcknowledgementSpellings
+        : IsMessageLevelResponse(documentTypeId) ? MessageLevelResponseSpellings
+        : [documentTypeId];
+
+    /// <summary>The receiver's own spelling of a document type, taken from the types it registered; null when absent.</summary>
+    public static string? FindRegisteredSpelling(string documentTypeId, IEnumerable<string> registered)
+    {
+        var list = registered.ToList();
+        foreach (var spelling in SpellingsOf(documentTypeId))
+            if (list.FirstOrDefault(r => string.Equals(r, spelling, StringComparison.OrdinalIgnoreCase)) is { } hit)
+                return hit;
+        return null;
+    }
+
+    private static bool Matches(IReadOnlyList<string> spellings, string? documentTypeId) =>
+        documentTypeId is not null && spellings.Contains(documentTypeId.Trim(), StringComparer.OrdinalIgnoreCase);
+
     /// <summary>All business document types listed in Appendix B of the identifier policy.</summary>
     public static readonly IReadOnlyList<string> KnownDocumentTypes =
     [

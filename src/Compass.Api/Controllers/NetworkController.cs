@@ -48,7 +48,7 @@ public sealed class NetworkController(InboundProcessor inbound, OutboundDispatch
 
 /// <summary>Look up any company on the DBNAlliance network.</summary>
 [ApiController]
-[Authorize(Roles = $"{Roles.Customer},{Roles.Admin}")]
+[Authorize(Roles = $"{Roles.Customer},{Roles.Partner},{Roles.Admin}")]
 [Route("api/v1/lookup")]
 [Produces("application/json")]
 public sealed class LookupController(DiscoveryService discovery) : ControllerBase

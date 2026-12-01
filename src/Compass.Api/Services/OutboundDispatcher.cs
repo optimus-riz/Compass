@@ -3,6 +3,7 @@ using Compass.Api.Dbna;
 using Compass.Api.Discovery;
 using Compass.Api.Storage;
 using Compass.Api.Transport;
+using Compass.Api.Xhe;
 using Microsoft.Extensions.Options;
 
 namespace Compass.Api.Services;
@@ -88,6 +89,8 @@ public sealed class OutboundDispatcher(
             {
                 route = await discovery.ResolveAsync(receiver, m.DocumentTypeId, ct);
                 m.ReceiverEndpointUrl = route.Endpoint.AddressUri;
+                if (!string.Equals(route.DocumentTypeId, m.DocumentTypeId, StringComparison.Ordinal))
+                    xhe = await UseReceiverSpellingAsync(m, route.DocumentTypeId, xhe, store);
                 if (!route.SignerTrusted)
                     logger.LogWarning("SMP signer for {Receiver} is not chained to a configured DBNAlliance CA", receiver);
             }
@@ -104,6 +107,33 @@ public sealed class OutboundDispatcher(
         }
 
         await FinishAsync(m, store, webhooks, result);
+    }
+
+    /// <summary>
+    /// The receiver registered another spelling of a response document type (see DbnaConstants.SpellingsOf):
+    /// rewrites the stored envelope and document so the message is sent with the receiver's spelling.
+    /// </summary>
+    private async Task<byte[]> UseReceiverSpellingAsync(OutboundMessage m, string spelling, byte[] xhe, ICompassStore store)
+    {
+        logger.LogInformation("{Receiver} registered '{Spelling}'; sending {Id} with that document type instead of '{Original}'",
+            m.ReceiverId, spelling, m.Id, m.DocumentTypeId);
+        xhe = ReplaceDocumentType(xhe, m.DocumentTypeId, spelling);
+        await store.SaveDocumentAsync($"{m.Id}.xhe.xml", xhe);
+        if (await store.ReadDocumentAsync($"{m.Id}.ubl.xml") is { } ubl)
+            await store.SaveDocumentAsync($"{m.Id}.ubl.xml", ReplaceDocumentType(ubl, m.DocumentTypeId, spelling));
+        m.DocumentTypeId = spelling;
+        await store.SaveOutboundAsync(m);
+        return xhe;
+    }
+
+    /// <summary>Replaces the document type in every CustomizationID element (the XHE payload and the UBL document).</summary>
+    internal static byte[] ReplaceDocumentType(byte[] xml, string from, string to)
+    {
+        var doc = XheSerializer.ParseXml(xml);
+        foreach (var e in doc.Descendants().Where(e => e.Name.LocalName == "CustomizationID" &&
+                                                       string.Equals(e.Value.Trim(), from, StringComparison.OrdinalIgnoreCase)))
+            e.Value = to;
+        return XheSerializer.ToUtf8Bytes(doc);
     }
 
     private async Task FinishAsync(OutboundMessage m, ICompassStore store, WebhookService webhooks, TransportResult result)

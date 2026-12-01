@@ -13,6 +13,8 @@ public static class Roles
 {
     /// <summary>A customer (Participant) calling with its API key in X-Api-Key.</summary>
     public const string Customer = "customer";
+    /// <summary>An application managing its own customers, calling with X-Partner-Key.</summary>
+    public const string Partner = "partner";
     /// <summary>The Access Point operator calling with X-Admin-Key.</summary>
     public const string Admin = "admin";
     /// <summary>The AS4 gateway delivering inbound documents with X-Gateway-Token.</summary>
@@ -22,6 +24,7 @@ public static class Roles
 public static class CompassClaims
 {
     public const string CustomerId = "compass:customer";
+    public const string PartnerId = "compass:partner";
 }
 
 /// <summary>
@@ -46,6 +49,15 @@ public sealed class ApiKeyAuthenticationHandler(
             return FixedEquals(adminKey.ToString(), security.AdminApiKey)
                 ? Success(Roles.Admin, [])
                 : AuthenticateResult.Fail("Invalid admin key.");
+        }
+
+        if (Request.Headers.TryGetValue("X-Partner-Key", out var partnerKey))
+        {
+            var partner = string.IsNullOrEmpty(partnerKey.ToString()) ? null
+                : await store.FindPartnerByApiKeyHashAsync(HashApiKey(partnerKey.ToString()));
+            if (partner is null) return AuthenticateResult.Fail("Invalid partner key.");
+            if (!partner.Active) return AuthenticateResult.Fail("Partner is disabled.");
+            return Success(Roles.Partner, [new Claim(CompassClaims.PartnerId, partner.Id), new Claim(ClaimTypes.Name, partner.Name)]);
         }
 
         if (Request.Headers.TryGetValue("X-Gateway-Token", out var gatewayToken))
@@ -78,6 +90,13 @@ public sealed class ApiKeyAuthenticationHandler(
 
     public static string HashApiKey(string apiKey) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(apiKey))).ToLowerInvariant();
 
+    /// <summary>Creates a new random partner key ("cpk_test_…" / "cpk_live_…") and returns (key, hash, display prefix).</summary>
+    public static (string Key, string Hash, string Prefix) NewPartnerKey(DbnaEnvironment env)
+    {
+        var key = Ids.Secret(env == DbnaEnvironment.Production ? "cpk_live" : "cpk_test");
+        return (key, HashApiKey(key), key[..14] + "…");
+    }
+
     /// <summary>Creates a new random API key and returns (key, hash, display prefix).</summary>
     public static (string Key, string Hash, string Prefix) NewApiKey(DbnaEnvironment env)
     {
@@ -90,4 +109,7 @@ public static class ClaimsPrincipalExtensions
 {
     public static string CustomerId(this ClaimsPrincipal user) =>
         user.FindFirstValue(CompassClaims.CustomerId) ?? throw new InvalidOperationException("Not a customer principal.");
+
+    public static string PartnerId(this ClaimsPrincipal user) =>
+        user.FindFirstValue(CompassClaims.PartnerId) ?? throw new InvalidOperationException("Not a partner principal.");
 }

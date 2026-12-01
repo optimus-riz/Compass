@@ -8,3 +8,4 @@ data/
 *.pfx
 *.key
 gateway/phase4/keys/
+gateway/phase4/out/

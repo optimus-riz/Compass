@@ -30,7 +30,7 @@
       "contact": { "name": "E. Presley" }
     },
     "payment": {
-      "meansCode": "T",
+      "meansCode": "31",
       "paymentId": "INV-2026-0001",
       "accountNumber": "1234567890123",
       "routingNumber": "54321",

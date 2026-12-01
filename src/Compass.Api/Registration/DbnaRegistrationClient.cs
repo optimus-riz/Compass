@@ -23,15 +23,57 @@ public sealed class DbnaRegistrationClient(HttpClient http, IOptions<CompassOpti
     {
         var o = sp.GetRequiredService<IOptions<CompassOptions>>().Value.Registration;
         var handler = new HttpClientHandler();
-        if (!string.IsNullOrWhiteSpace(o.ClientCertificatePath) && File.Exists(o.ClientCertificatePath))
+        if (TryLoadCertificate(o, out var error) is { } certificate)
         {
             handler.ClientCertificateOptions = ClientCertificateOption.Manual;
-            handler.ClientCertificates.Add(X509CertificateLoader.LoadPkcs12FromFile(o.ClientCertificatePath, o.ClientCertificatePassword));
+            handler.ClientCertificates.Add(certificate);
         }
+        else if (error is not null)
+            sp.GetRequiredService<ILogger<DbnaRegistrationClient>>().LogError("Registration client certificate not loaded: {Error}", error);
         return handler;
     }
 
+    /// <summary>
+    /// The configured client certificate, or null. A file that is configured but cannot be used (wrong
+    /// password, missing private key permissions, missing DLL, ...) is reported in <paramref name="error"/>
+    /// instead of failing every request that needs this client.
+    /// </summary>
+    internal static X509Certificate2? TryLoadCertificate(RegistrationOptions o, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(o.ClientCertificatePath)) return null;
+        if (!File.Exists(o.ClientCertificatePath))
+        {
+            error = $"File not found or not readable: {o.ClientCertificatePath}";
+            return null;
+        }
+        try
+        {
+            return LoadPkcs12(o.ClientCertificatePath, o.ClientCertificatePassword);
+        }
+        catch (Exception ex)
+        {
+            error = $"{ex.GetType().Name}: {ex.Message}";
+            return null;
+        }
+    }
+
+    // Kept separate so that a missing Microsoft.Bcl.Cryptography assembly fails here, inside the caller's try.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static X509Certificate2 LoadPkcs12(string path, string? password) =>
+        X509CertificateLoader.LoadPkcs12FromFile(path, password);
+
     private RegistrationOptions O => options.Value.Registration;
+
+    /// <summary>Why the configured client certificate cannot be used; null when it loads or none is configured.</summary>
+    public string? CertificateError
+    {
+        get
+        {
+            using var certificate = TryLoadCertificate(O, out var error);
+            return error;
+        }
+    }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(O.ClientCertificatePath) && File.Exists(O.ClientCertificatePath)
                                 && !string.IsNullOrWhiteSpace(O.SmpUrl);

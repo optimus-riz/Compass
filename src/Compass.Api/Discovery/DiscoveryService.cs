@@ -108,7 +108,9 @@ public sealed class DiscoveryService(
 
         // SMP profile 4.2: call the ServiceGroup first, never guess ServiceMetadata.
         var services = await smp.GetServiceGroupAsync(smpUrl, receiver, ct);
-        var service = services.FirstOrDefault(s => string.Equals(s.DocumentTypeId, documentTypeId, StringComparison.OrdinalIgnoreCase))
+        // Response documents match in any accepted spelling; the route carries the receiver's own spelling.
+        var registered = DbnaConstants.FindRegisteredSpelling(documentTypeId, services.Select(s => s.DocumentTypeId));
+        var service = services.FirstOrDefault(s => string.Equals(s.DocumentTypeId, registered, StringComparison.Ordinal))
                       ?? throw new ReceiverNotReachableException(
                           $"{receiver} does not accept document type '{documentTypeId}'. Supported: " +
                           (services.Count == 0 ? "none" : string.Join(", ", services.Select(s => s.DocumentTypeId))), permanent: true);

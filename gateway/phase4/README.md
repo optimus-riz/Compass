@@ -9,7 +9,7 @@ This folder adds two small classes to phase4's `phase4-dbnalliance-server-webapp
 
 | File | Direction | What it does |
 |---|---|---|
-| `CompassSendServlet.java` (`POST /compass/send`) | Compass → network | Receives the XHE envelope that Compass built and sends it unchanged with `Phase4DBNAllianceSender.xheBuilder()`. That covers the SMP lookup, the receiver certificate check, signing, encryption and the receipt check. Returns phase4's JSON sending report. Unlike the demo `/api/sendas4` endpoint, it builds proper DBNAlliance identifiers (e.g. `us:ein::123`). |
+| `CompassSendServlet.java` (`POST /compass/send`) | Compass → network | Receives the XHE envelope that Compass built and sends it unchanged with `Phase4DBNAllianceSender.xheBuilder()`. That covers the SMP lookup, the receiver certificate check, signing, encryption and the receipt check. Returns phase4's JSON sending report. Unlike the demo `/api/sendas4` endpoint, it builds proper DBNAlliance identifiers and keeps the scheme's case (e.g. `US:EIN::123`): the DBNAlliance shared SMP answers with the case it stored, and phase4 compares it case-sensitively. |
 | `CompassForwardingIncomingXHEHandlerSPI.java` | network → Compass | Called after phase4 has verified and decrypted an inbound AS4 message. POSTs the XHE to `{compass.url}/api/v1/network/inbound` with `X-Gateway-Token`, `X-AS4-Message-Id` and `X-Sending-Access-Point`. If Compass fails, the AS4 exchange fails too, so the sender retries. |
 
 ```

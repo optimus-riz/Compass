@@ -17,7 +17,10 @@ public static class UblInvoiceWriter
     /// <param name="invoice">The invoice. <see cref="InvoiceCalculator.Compute"/> must have been called.</param>
     /// <param name="sellerId">The sender's Participant ID (goes into the seller's PartyIdentification).</param>
     /// <param name="buyerId">The receiver's Participant ID (used when the buyer has no identifier).</param>
-    public static XDocument Write(InvoiceDto invoice, ParticipantIdentifier sellerId, ParticipantIdentifier buyerId)
+    /// <param name="customizationId">The document type; the Core Invoice unless the invoice has attachments.</param>
+    /// <param name="additionalDocumentReferences">Attachment references, see <see cref="Attachments.DocumentReferences"/>.</param>
+    public static XDocument Write(InvoiceDto invoice, ParticipantIdentifier sellerId, ParticipantIdentifier buyerId,
+        string? customizationId = null, IEnumerable<XElement>? additionalDocumentReferences = null)
     {
         var totals = invoice.Totals ?? throw new InvalidOperationException("Call InvoiceCalculator.Compute first.");
         var cur = invoice.Currency.ToUpperInvariant();
@@ -26,7 +29,7 @@ public static class UblInvoiceWriter
             new XAttribute(XNamespace.Xmlns + "cac", Ns.Cac),
             new XAttribute(XNamespace.Xmlns + "cbc", Ns.Cbc),
             Cb("UBLVersionID", DbnaConstants.UblVersion),
-            Cb("CustomizationID", DbnaConstants.DocTypeCoreInvoice),
+            Cb("CustomizationID", customizationId ?? DbnaConstants.DocTypeCoreInvoice),
             Cb("ProfileID", DbnaConstants.NoProcess),
             Cb("ID", invoice.InvoiceNumber),
             Cb("IssueDate", D(invoice.IssueDate ?? DateOnly.FromDateTime(DateTime.UtcNow))),
@@ -50,6 +53,9 @@ public static class UblInvoiceWriter
             invoice.ContractReference is not null
                 ? new XElement(Cac + "ContractDocumentReference", Cb("ID", invoice.ContractReference))
                 : null,
+            // UBL 2.3 order: ... ContractDocumentReference, AdditionalDocumentReference, ProjectReference, Signature,
+            // AccountingSupplierParty. Only the Extended Invoice has AdditionalDocumentReference.
+            additionalDocumentReferences,
             new XElement(Cac + "AccountingSupplierParty",
                 Opt("CustomerAssignedAccountID", invoice.Seller.CustomerAssignedAccountId),
                 Party(invoice.Seller, sellerId)),
@@ -118,7 +124,7 @@ public static class UblInvoiceWriter
 
     private static XElement PaymentMeans(PaymentDto p) =>
         new(Cac + "PaymentMeans",
-            Cb("PaymentMeansCode", p.MeansCode ?? "ZZZ"),
+            Cb("PaymentMeansCode", string.IsNullOrWhiteSpace(p.MeansCode) ? "ZZ" : p.MeansCode.Trim()),
             Opt("PaymentID", p.PaymentId),
             p.AccountNumber is not null
                 ? new XElement(Cac + "PayeeFinancialAccount",

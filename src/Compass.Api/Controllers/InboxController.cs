@@ -24,6 +24,7 @@ public sealed class InboxController(ICompassStore store, InboundProcessor inboun
     public async Task<IEnumerable<InboundView>> List([FromQuery] InboundStatus? status, [FromQuery] int limit = 50) =>
         (await store.ListInboundAsync(User.CustomerId(), status, Math.Clamp(limit, 1, 500))).Select(InboundView.From);
 
+    /// <summary>One received document: sender, document number, status and dates.</summary>
     [HttpGet("{id}")]
     [ProducesResponseType<InboundView>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Get(string id) =>
@@ -39,7 +40,33 @@ public sealed class InboxController(ICompassStore store, InboundProcessor inboun
         if (m.Kind != "invoice") return Conflict(new { error = $"Document {id} is a {m.Kind}, not an invoice." });
         var bytes = await store.ReadDocumentAsync($"{id}.ubl.xml");
         if (bytes is null) return NotFound();
-        return Ok(UblInvoiceReader.ReadInvoice(XheSerializer.ParseXml(bytes).Root!));
+        var invoice = UblInvoiceReader.ReadInvoice(XheSerializer.ParseXml(bytes).Root!);
+        var found = await AttachmentFiles.FindAsync(store, id);
+        if (found is { Count: > 0 })
+            invoice.Attachments = found.Select(a => Attachments.ToDto(a, $"/api/v1/inbox/{id}/attachments")).ToList();
+        return Ok(invoice);
+    }
+
+    /// <summary>
+    /// Files received with a document: embedded in the invoice (Extended Invoice, embedded attachments) and extra
+    /// payloads of the XHE envelope (envelope attachments, e.g. a PDF copy of the invoice). Without their content;
+    /// download each with its downloadUrl.
+    /// </summary>
+    [HttpGet("{id}/attachments")]
+    [ProducesResponseType<IEnumerable<AttachmentDto>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ListAttachments(string id)
+    {
+        if (await OwnedAsync(id) is null) return NotFound();
+        var found = await AttachmentFiles.FindAsync(store, id);
+        return found is null ? NotFound() : Ok(found.Select(a => Attachments.ToDto(a, $"/api/v1/inbox/{id}/attachments")));
+    }
+
+    /// <summary>Download one received attachment (index from the list, starting at 1).</summary>
+    [HttpGet("{id}/attachments/{index:int}")]
+    public async Task<IActionResult> GetAttachment(string id, int index)
+    {
+        if (await OwnedAsync(id) is null) return NotFound();
+        return AttachmentFiles.Download(await AttachmentFiles.FindAsync(store, id), index, this);
     }
 
     /// <summary>The original UBL business document.</summary>
@@ -92,8 +119,9 @@ public sealed class InboxController(ICompassStore store, InboundProcessor inboun
 [Authorize(Roles = Roles.Customer)]
 [Route("api/v1/me")]
 [Produces("application/json")]
-public sealed class MeController(ICompassStore store, WebhookService webhooks) : ControllerBase
+public sealed class MeController(ICompassStore store, WebhookService webhooks, AuditTrail audit) : ControllerBase
 {
+    /// <summary>Your customer profile: name, Participant ID, webhook URL and network registration.</summary>
     [HttpGet]
     public async Task<IActionResult> Get() =>
         await store.GetCustomerAsync(User.CustomerId()) is { } c ? Ok(CustomerView.From(c)) : NotFound();
@@ -103,11 +131,16 @@ public sealed class MeController(ICompassStore store, WebhookService webhooks) :
     public async Task<IActionResult> SetWebhook([FromBody] WebhookConfigRequest request)
     {
         var c = (await store.GetCustomerAsync(User.CustomerId()))!;
+        if (c.PartnerId is not null) return Conflict(new { error = CustomerManagementController.PartnerWebhookOnly });
         if (!string.IsNullOrWhiteSpace(request.Url) && !Uri.TryCreate(request.Url, UriKind.Absolute, out _))
             return BadRequest(new { error = "url must be an absolute URL." });
+        var before = AuditTrail.Snapshot(c);
         c.WebhookUrl = string.IsNullOrWhiteSpace(request.Url) ? null : request.Url;
         if (request.RotateSecret) c.WebhookSecret = Ids.Secret("whsec");
         await store.SaveCustomerAsync(c);
+        var changes = AuditTrail.Changes(before, AuditTrail.Snapshot(c)) ?? [];
+        if (request.RotateSecret) changes["webhookSecret"] = "rotated"; // never the secret itself
+        if (changes.Count > 0) await audit.RecordAsync(AuditActions.CustomerUpdated, AuditTargets.Customer, c.Id, changes);
         return Ok(new { webhookUrl = c.WebhookUrl, webhookSecret = c.WebhookSecret });
     }
 
@@ -116,6 +149,7 @@ public sealed class MeController(ICompassStore store, WebhookService webhooks) :
     public async Task<IActionResult> TestWebhook()
     {
         var c = (await store.GetCustomerAsync(User.CustomerId()))!;
+        if (c.PartnerId is not null) return Conflict(new { error = CustomerManagementController.PartnerWebhookOnly });
         var delivery = await webhooks.EnqueueAsync(c, WebhookEvents.Test, new { message = "Hello from Compass" }, null);
         return delivery is null ? BadRequest(new { error = "No webhook URL configured." }) : Accepted(new { deliveryId = delivery.Id });
     }

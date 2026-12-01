@@ -1,0 +1,509 @@
+{
+  "info": {
+    "name": "Compass - DBNAlliance lookup",
+    "description": "Looks up a participant on the DBNAlliance network through Compass (SML DNS → SMP ServiceGroup → ServiceMetadata).\n\nThe network that is searched is Compass's own Compass:Environment setting (Pilot, Test or Production), not something the request chooses. For DUNS::000000012 (Avalara, certification partner) run Compass with the \"http (Test network)\" launch profile.\n\nSet baseUrl and adminKey in the collection variables. Locally the admin key is the one in appsettings.Development.json.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {
+        "key": "key",
+        "value": "X-Admin-Key",
+        "type": "string"
+      },
+      {
+        "key": "value",
+        "value": "{{adminKey}}",
+        "type": "string"
+      },
+      {
+        "key": "in",
+        "value": "header",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Document type IDs contain '#' and ':', which must be percent-encoded in a URL.",
+          "pm.variables.set('participantIdEncoded', encodeURIComponent(pm.collectionVariables.get('participantId')));",
+          "pm.variables.set('documentTypeIdEncoded', encodeURIComponent(pm.collectionVariables.get('documentTypeId')));",
+          "pm.variables.set('receiptAckTypeEncoded', encodeURIComponent(pm.collectionVariables.get('receiptAckType')));"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "health"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Service info (shows which network is searched)",
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Lookup participant",
+      "request": {
+        "method": "GET",
+        "description": "Steps 1-3: SML DNS name, SMP URL and the document types the participant accepts.",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/lookup/{{participantIdEncoded}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "lookup",
+            "{{participantIdEncoded}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Lookup participant + route for a document type",
+      "request": {
+        "method": "GET",
+        "description": "Also step 4: the receiving Access Point (AS4 address, contact, certificate) for documentTypeId.",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/lookup/{{participantIdEncoded}}?documentTypeId={{documentTypeIdEncoded}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "lookup",
+            "{{participantIdEncoded}}"
+          ],
+          "query": [
+            {
+              "key": "documentTypeId",
+              "value": "{{documentTypeIdEncoded}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Route for a Receipt Acknowledgement (spelling check)",
+      "request": {
+        "method": "GET",
+        "description": "Asks for the Receipt Acknowledgement in the profile's spelling. route.documentTypeId shows the spelling the receiver actually registered, which is the one Compass sends.",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/lookup/{{participantIdEncoded}}?documentTypeId={{receiptAckTypeEncoded}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "lookup",
+            "{{participantIdEncoded}}"
+          ],
+          "query": [
+            {
+              "key": "documentTypeId",
+              "value": "{{receiptAckTypeEncoded}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin status (configuration checklist)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/admin/status",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "admin",
+            "status"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Invoice attachments",
+      "description": "Invoices with files (DBNAlliance Extended Invoice). Uses the customer key {{apiKey}} (X-Api-Key).\n\nattachmentMode \"embedded\" (default): the files go inside the invoice XML. Not allowed for a copy of the invoice itself.\nattachmentMode \"envelope\": the files go into the XHE envelope next to the invoice; use this for a PDF copy of the invoice (\"isInvoiceCopy\": true).\n\nContent is the file as base64. Limits: 10 MB per file, 25 MB per invoice, 20 files.\nThe receiver must accept the Extended Invoice type: check 'Lookup participant' first.\n\nLocally (Loopback mode) set receiverId to another customer of your local Compass.",
+      "item": [
+        {
+          "name": "Preview invoice with attachments (embedded)",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-Api-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{apiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/invoices/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "invoices",
+                "preview"
+              ]
+            },
+            "description": "Validates and shows the UBL and where each file goes, without sending.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"receiverId\": \"{{receiverId}}\",\n  \"invoice\": {\n    \"invoiceNumber\": \"INV-ATT-EMB-001\",\n    \"issueDate\": \"2026-11-02\",\n    \"dueDate\": \"2026-12-02\",\n    \"currency\": \"USD\",\n    \"note\": \"Thank you for your business\",\n    \"purchaseOrderNumber\": \"PO-4300022\",\n    \"seller\": {\n      \"name\": \"Gadgets R Us, Inc.\",\n      \"address\": {\n        \"lines\": [\n          \"24 Willie Mays Plz\"\n        ],\n        \"city\": \"San Francisco\",\n        \"postalCode\": \"94107\",\n        \"state\": \"CA\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"Accounts Receivable\",\n        \"email\": \"ar@gadgets.example\"\n      }\n    },\n    \"buyer\": {\n      \"name\": \"ACME Corp.\",\n      \"address\": {\n        \"lines\": [\n          \"1100 E 9th St.\"\n        ],\n        \"city\": \"Cleveland\",\n        \"postalCode\": \"44114\",\n        \"state\": \"OH\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"E. Presley\"\n      }\n    },\n    \"payment\": {\n      \"meansCode\": \"31\",\n      \"paymentId\": \"INV-2026-0001\",\n      \"accountNumber\": \"1234567890123\",\n      \"routingNumber\": \"54321\",\n      \"terms\": \"Net 30\"\n    },\n    \"allowanceCharges\": [\n      {\n        \"isCharge\": false,\n        \"reason\": \"Returning customer's discount\",\n        \"amount\": 100.0\n      },\n      {\n        \"isCharge\": true,\n        \"reason\": \"Plastic bag\",\n        \"amount\": 1.0\n      }\n    ],\n    \"taxes\": [\n      {\n        \"categoryCode\": \"LT\",\n        \"amount\": 25.5\n      }\n    ],\n    \"lines\": [\n      {\n        \"quantity\": 1,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 200.0,\n        \"itemName\": \"Giant ballpoint pen\",\n        \"sellerItemId\": \"PEN-XL\",\n        \"allowanceCharges\": [\n          {\n            \"isCharge\": false,\n            \"reason\": \"March promotion\",\n            \"amount\": 50.0\n          }\n        ]\n      },\n      {\n        \"quantity\": 100,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 1.0,\n        \"itemName\": \"Jumbo paper sheets\",\n        \"itemDescription\": \"Jumbo paper sheets for use with matching giant ballpoint pen\"\n      }\n    ],\n    \"attachments\": [\n      {\n        \"id\": \"TIMESHEET-46\",\n        \"fileName\": \"timesheet-week-46.pdf\",\n        \"mimeType\": \"application/pdf\",\n        \"documentType\": \"Timesheet\",\n        \"description\": \"Signed timesheet for week 46\",\n        \"content\": \"JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoKMiAwIG9iago8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlL1BhZ2UvUGFyZW50IDIgMCBSL01lZGlhQm94WzAgMCA2MTIgNzkyXS9SZXNvdXJjZXM8PC9Gb250PDwvRjEgNCAwIFI+Pj4+L0NvbnRlbnRzIDUgMCBSPj4KZW5kb2JqCjQgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUvVHlwZTEvQmFzZUZvbnQvSGVsdmV0aWNhPj4KZW5kb2JqCjUgMCBvYmoKPDwvTGVuZ3RoIDEyMz4+c3RyZWFtCkJUIC9GMSAxNCBUZiA3MiA3NDAgVGQgKFRpbWVzaGVldCAtIHdlZWsgNDYpIFRqIDAgLTIyIFRkIChNb24gOGggIFR1ZSA3LjVoKSBUaiAwIC0yMiBUZCAoU2lnbmVkOiBFLiBQcmVzbGV5KSBUaiAwIC0yMiBUZCBFVAplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU0IDAwMDAwIG4gCjAwMDAwMDAxMDUgMDAwMDAgbiAKMDAwMDAwMDIxNyAwMDAwMCBuIAowMDAwMDAwMjgwIDAwMDAwIG4gCnRyYWlsZXIKPDwvU2l6ZSA2L1Jvb3QgMSAwIFI+PgpzdGFydHhyZWYKNDUxCiUlRU9GCg==\"\n      },\n      {\n        \"fileName\": \"hours.csv\",\n        \"mimeType\": \"text/csv\",\n        \"description\": \"Hours per day\",\n        \"content\": \"ZGF0ZSxob3Vycyx0YXNrCjIwMjYtMTEtMTcsOCxJbnN0YWxsYXRpb24KMjAyNi0xMS0xOCw3LjUsVGVzdGluZwo=\"\n      }\n    ]\n  },\n  \"attachmentMode\": \"embedded\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Send invoice with attachments (embedded)",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-Api-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{apiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/invoices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "invoices"
+              ]
+            },
+            "description": "Sends a DBNAlliance Extended Invoice with embedded attachments. Sends a real invoice to {{receiverId}}.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"receiverId\": \"{{receiverId}}\",\n  \"invoice\": {\n    \"invoiceNumber\": \"INV-ATT-EMB-001\",\n    \"issueDate\": \"2026-11-02\",\n    \"dueDate\": \"2026-12-02\",\n    \"currency\": \"USD\",\n    \"note\": \"Thank you for your business\",\n    \"purchaseOrderNumber\": \"PO-4300022\",\n    \"seller\": {\n      \"name\": \"Gadgets R Us, Inc.\",\n      \"address\": {\n        \"lines\": [\n          \"24 Willie Mays Plz\"\n        ],\n        \"city\": \"San Francisco\",\n        \"postalCode\": \"94107\",\n        \"state\": \"CA\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"Accounts Receivable\",\n        \"email\": \"ar@gadgets.example\"\n      }\n    },\n    \"buyer\": {\n      \"name\": \"ACME Corp.\",\n      \"address\": {\n        \"lines\": [\n          \"1100 E 9th St.\"\n        ],\n        \"city\": \"Cleveland\",\n        \"postalCode\": \"44114\",\n        \"state\": \"OH\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"E. Presley\"\n      }\n    },\n    \"payment\": {\n      \"meansCode\": \"31\",\n      \"paymentId\": \"INV-2026-0001\",\n      \"accountNumber\": \"1234567890123\",\n      \"routingNumber\": \"54321\",\n      \"terms\": \"Net 30\"\n    },\n    \"allowanceCharges\": [\n      {\n        \"isCharge\": false,\n        \"reason\": \"Returning customer's discount\",\n        \"amount\": 100.0\n      },\n      {\n        \"isCharge\": true,\n        \"reason\": \"Plastic bag\",\n        \"amount\": 1.0\n      }\n    ],\n    \"taxes\": [\n      {\n        \"categoryCode\": \"LT\",\n        \"amount\": 25.5\n      }\n    ],\n    \"lines\": [\n      {\n        \"quantity\": 1,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 200.0,\n        \"itemName\": \"Giant ballpoint pen\",\n        \"sellerItemId\": \"PEN-XL\",\n        \"allowanceCharges\": [\n          {\n            \"isCharge\": false,\n            \"reason\": \"March promotion\",\n            \"amount\": 50.0\n          }\n        ]\n      },\n      {\n        \"quantity\": 100,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 1.0,\n        \"itemName\": \"Jumbo paper sheets\",\n        \"itemDescription\": \"Jumbo paper sheets for use with matching giant ballpoint pen\"\n      }\n    ],\n    \"attachments\": [\n      {\n        \"id\": \"TIMESHEET-46\",\n        \"fileName\": \"timesheet-week-46.pdf\",\n        \"mimeType\": \"application/pdf\",\n        \"documentType\": \"Timesheet\",\n        \"description\": \"Signed timesheet for week 46\",\n        \"content\": \"JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoKMiAwIG9iago8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlL1BhZ2UvUGFyZW50IDIgMCBSL01lZGlhQm94WzAgMCA2MTIgNzkyXS9SZXNvdXJjZXM8PC9Gb250PDwvRjEgNCAwIFI+Pj4+L0NvbnRlbnRzIDUgMCBSPj4KZW5kb2JqCjQgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUvVHlwZTEvQmFzZUZvbnQvSGVsdmV0aWNhPj4KZW5kb2JqCjUgMCBvYmoKPDwvTGVuZ3RoIDEyMz4+c3RyZWFtCkJUIC9GMSAxNCBUZiA3MiA3NDAgVGQgKFRpbWVzaGVldCAtIHdlZWsgNDYpIFRqIDAgLTIyIFRkIChNb24gOGggIFR1ZSA3LjVoKSBUaiAwIC0yMiBUZCAoU2lnbmVkOiBFLiBQcmVzbGV5KSBUaiAwIC0yMiBUZCBFVAplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU0IDAwMDAwIG4gCjAwMDAwMDAxMDUgMDAwMDAgbiAKMDAwMDAwMDIxNyAwMDAwMCBuIAowMDAwMDAwMjgwIDAwMDAwIG4gCnRyYWlsZXIKPDwvU2l6ZSA2L1Jvb3QgMSAwIFI+PgpzdGFydHhyZWYKNDUxCiUlRU9GCg==\"\n      },\n      {\n        \"fileName\": \"hours.csv\",\n        \"mimeType\": \"text/csv\",\n        \"description\": \"Hours per day\",\n        \"content\": \"ZGF0ZSxob3Vycyx0YXNrCjIwMjYtMTEtMTcsOCxJbnN0YWxsYXRpb24KMjAyNi0xMS0xOCw3LjUsVGVzdGluZwo=\"\n      }\n    ]\n  },\n  \"attachmentMode\": \"embedded\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Remember the outbound message id for 'Sent invoice: list attachments'.",
+                  "if (pm.response.code === 202) pm.collectionVariables.set('outboundId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send invoice with invoice PDF (envelope)",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-Api-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{apiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/invoices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "invoices"
+              ]
+            },
+            "description": "Sends a DBNAlliance Extended Invoice with envelope attachments: a PDF copy of the invoice plus a timesheet. Sends a real invoice to {{receiverId}}.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"receiverId\": \"{{receiverId}}\",\n  \"invoice\": {\n    \"invoiceNumber\": \"INV-ATT-ENV-001\",\n    \"issueDate\": \"2026-11-02\",\n    \"dueDate\": \"2026-12-02\",\n    \"currency\": \"USD\",\n    \"note\": \"Thank you for your business\",\n    \"purchaseOrderNumber\": \"PO-4300022\",\n    \"seller\": {\n      \"name\": \"Gadgets R Us, Inc.\",\n      \"address\": {\n        \"lines\": [\n          \"24 Willie Mays Plz\"\n        ],\n        \"city\": \"San Francisco\",\n        \"postalCode\": \"94107\",\n        \"state\": \"CA\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"Accounts Receivable\",\n        \"email\": \"ar@gadgets.example\"\n      }\n    },\n    \"buyer\": {\n      \"name\": \"ACME Corp.\",\n      \"address\": {\n        \"lines\": [\n          \"1100 E 9th St.\"\n        ],\n        \"city\": \"Cleveland\",\n        \"postalCode\": \"44114\",\n        \"state\": \"OH\",\n        \"country\": \"US\"\n      },\n      \"contact\": {\n        \"name\": \"E. Presley\"\n      }\n    },\n    \"payment\": {\n      \"meansCode\": \"31\",\n      \"paymentId\": \"INV-2026-0001\",\n      \"accountNumber\": \"1234567890123\",\n      \"routingNumber\": \"54321\",\n      \"terms\": \"Net 30\"\n    },\n    \"allowanceCharges\": [\n      {\n        \"isCharge\": false,\n        \"reason\": \"Returning customer's discount\",\n        \"amount\": 100.0\n      },\n      {\n        \"isCharge\": true,\n        \"reason\": \"Plastic bag\",\n        \"amount\": 1.0\n      }\n    ],\n    \"taxes\": [\n      {\n        \"categoryCode\": \"LT\",\n        \"amount\": 25.5\n      }\n    ],\n    \"lines\": [\n      {\n        \"quantity\": 1,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 200.0,\n        \"itemName\": \"Giant ballpoint pen\",\n        \"sellerItemId\": \"PEN-XL\",\n        \"allowanceCharges\": [\n          {\n            \"isCharge\": false,\n            \"reason\": \"March promotion\",\n            \"amount\": 50.0\n          }\n        ]\n      },\n      {\n        \"quantity\": 100,\n        \"unitCode\": \"EA\",\n        \"unitPrice\": 1.0,\n        \"itemName\": \"Jumbo paper sheets\",\n        \"itemDescription\": \"Jumbo paper sheets for use with matching giant ballpoint pen\"\n      }\n    ],\n    \"attachments\": [\n      {\n        \"fileName\": \"INV-ATT-ENV-001.pdf\",\n        \"mimeType\": \"application/pdf\",\n        \"isInvoiceCopy\": true,\n        \"content\": \"JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoKMiAwIG9iago8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlL1BhZ2UvUGFyZW50IDIgMCBSL01lZGlhQm94WzAgMCA2MTIgNzkyXS9SZXNvdXJjZXM8PC9Gb250PDwvRjEgNCAwIFI+Pj4+L0NvbnRlbnRzIDUgMCBSPj4KZW5kb2JqCjQgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUvVHlwZTEvQmFzZUZvbnQvSGVsdmV0aWNhPj4KZW5kb2JqCjUgMCBvYmoKPDwvTGVuZ3RoIDEzNj4+c3RyZWFtCkJUIC9GMSAxNCBUZiA3MiA3NDAgVGQgKElOVk9JQ0UgSU5WLUFUVC1FTlYtMDAxKSBUaiAwIC0yMiBUZCAoQkxVRSBPTElWRSBMTEMpIFRqIDAgLTIyIFRkIChBbW91bnQgZHVlOiBzZWUgdGhlIGUtaW52b2ljZSkgVGogMCAtMjIgVGQgRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1NCAwMDAwMCBuIAowMDAwMDAwMTA1IDAwMDAwIG4gCjAwMDAwMDAyMTcgMDAwMDAgbiAKMDAwMDAwMDI4MCAwMDAwMCBuIAp0cmFpbGVyCjw8L1NpemUgNi9Sb290IDEgMCBSPj4Kc3RhcnR4cmVmCjQ2NAolJUVPRgo=\"\n      },\n      {\n        \"id\": \"TIMESHEET-46\",\n        \"fileName\": \"timesheet-week-46.pdf\",\n        \"mimeType\": \"application/pdf\",\n        \"documentType\": \"Timesheet\",\n        \"description\": \"Signed timesheet for week 46\",\n        \"content\": \"JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoKMiAwIG9iago8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlL1BhZ2UvUGFyZW50IDIgMCBSL01lZGlhQm94WzAgMCA2MTIgNzkyXS9SZXNvdXJjZXM8PC9Gb250PDwvRjEgNCAwIFI+Pj4+L0NvbnRlbnRzIDUgMCBSPj4KZW5kb2JqCjQgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUvVHlwZTEvQmFzZUZvbnQvSGVsdmV0aWNhPj4KZW5kb2JqCjUgMCBvYmoKPDwvTGVuZ3RoIDEyMz4+c3RyZWFtCkJUIC9GMSAxNCBUZiA3MiA3NDAgVGQgKFRpbWVzaGVldCAtIHdlZWsgNDYpIFRqIDAgLTIyIFRkIChNb24gOGggIFR1ZSA3LjVoKSBUaiAwIC0yMiBUZCAoU2lnbmVkOiBFLiBQcmVzbGV5KSBUaiAwIC0yMiBUZCBFVAplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU0IDAwMDAwIG4gCjAwMDAwMDAxMDUgMDAwMDAgbiAKMDAwMDAwMDIxNyAwMDAwMCBuIAowMDAwMDAwMjgwIDAwMDAwIG4gCnRyYWlsZXIKPDwvU2l6ZSA2L1Jvb3QgMSAwIFI+PgpzdGFydHhyZWYKNDUxCiUlRU9GCg==\"\n      }\n    ]\n  },\n  \"attachmentMode\": \"envelope\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Remember the outbound message id for 'Sent invoice: list attachments'.",
+                  "if (pm.response.code === 202) pm.collectionVariables.set('outboundId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sent invoice: list attachments",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-Api-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{apiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/outbound/{{outboundId}}/attachments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "outbound",
+                "{{outboundId}}",
+                "attachments"
+              ]
+            },
+            "description": "The files of a sent invoice (outboundId is set by the send requests)."
+          },
+          "response": []
+        },
+        {
+          "name": "Inbox: list attachments",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-Api-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{apiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/inbox/{{inboundId}}/attachments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "inbox",
+                "{{inboundId}}",
+                "attachments"
+              ]
+            },
+            "description": "Files received with an invoice. Set inboundId to an id from GET /api/v1/inbox."
+          },
+          "response": []
+        },
+        {
+          "name": "Inbox: download attachment",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-Api-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{apiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/inbox/{{inboundId}}/attachments/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "inbox",
+                "{{inboundId}}",
+                "attachments",
+                "1"
+              ]
+            },
+            "description": "Downloads attachment 1 (use the index from the list). In Postman use 'Send and Download' to save the file."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:5080"
+    },
+    {
+      "key": "adminKey",
+      "value": "dev-admin-key-change-me"
+    },
+    {
+      "key": "participantId",
+      "value": "DUNS::000000012"
+    },
+    {
+      "key": "documentTypeId",
+      "value": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##DBNAlliance-1.0-data-Core"
+    },
+    {
+      "key": "receiptAckType",
+      "value": "urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2::ApplicationResponse##DBNAlliance-1.0-data-receiptacknowledgement"
+    },
+    {
+      "key": "apiKey",
+      "value": ""
+    },
+    {
+      "key": "receiverId",
+      "value": "GLN::1200109963131"
+    },
+    {
+      "key": "outboundId",
+      "value": ""
+    },
+    {
+      "key": "inboundId",
+      "value": ""
+    }
+  ]
+}

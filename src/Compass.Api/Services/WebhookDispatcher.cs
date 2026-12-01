@@ -39,11 +39,11 @@ public sealed class WebhookDispatcher(
 
     private async Task DeliverAsync(WebhookDelivery d, ICompassStore store, WebhookService webhooks, CancellationToken ct)
     {
-        var customer = await store.GetCustomerAsync(d.CustomerId);
-        if (customer is null || string.IsNullOrWhiteSpace(customer.WebhookUrl))
+        var (url, secret, recipient) = await TargetAsync(store, d);
+        if (string.IsNullOrWhiteSpace(url))
         {
             d.Status = WebhookStatus.Failed;
-            d.LastError = "Customer or webhook URL no longer exists.";
+            d.LastError = d.PartnerId is null ? "Customer or webhook URL no longer exists." : "Partner webhook URL no longer exists.";
             await store.SaveWebhookAsync(d);
             return;
         }
@@ -52,13 +52,13 @@ public sealed class WebhookDispatcher(
         var http = httpFactory.CreateClient(HttpClientName);
         http.Timeout = TimeSpan.FromSeconds(webhooks.Options.Webhooks.TimeoutSeconds);
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        using var request = new HttpRequestMessage(HttpMethod.Post, customer.WebhookUrl)
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(d.Payload, Encoding.UTF8, "application/json")
         };
         request.Headers.Add("X-Compass-Event", d.EventType);
         request.Headers.Add("X-Compass-Delivery", d.Id);
-        request.Headers.Add("X-Compass-Signature", WebhookService.Sign(customer.WebhookSecret, timestamp, d.Payload));
+        request.Headers.Add("X-Compass-Signature", WebhookService.Sign(secret!, timestamp, d.Payload));
         request.Headers.UserAgent.ParseAdd("Compass-Webhooks/1.0");
 
         try
@@ -72,7 +72,7 @@ public sealed class WebhookDispatcher(
                 d.LastError = null;
                 await store.SaveWebhookAsync(d);
                 await MarkInboundDeliveredAsync(store, d);
-                logger.LogInformation("Webhook {Event} {Id} delivered to {Customer}", d.EventType, d.Id, d.CustomerId);
+                logger.LogInformation("Webhook {Event} {Id} delivered to {Recipient}", d.EventType, d.Id, recipient);
                 return;
             }
             d.LastError = $"HTTP {(int)response.StatusCode}";
@@ -86,7 +86,7 @@ public sealed class WebhookDispatcher(
         if (d.Attempts > schedule.Count)
         {
             d.Status = WebhookStatus.Failed;
-            logger.LogWarning("Webhook {Id} to {Customer} failed permanently: {Error}", d.Id, d.CustomerId, d.LastError);
+            logger.LogWarning("Webhook {Id} to {Recipient} failed permanently: {Error}", d.Id, recipient, d.LastError);
         }
         else
         {
@@ -94,6 +94,16 @@ public sealed class WebhookDispatcher(
             logger.LogInformation("Webhook {Id} attempt {Attempt} failed ({Error}); retrying at {Next}", d.Id, d.Attempts, d.LastError, d.NextAttemptAt);
         }
         await store.SaveWebhookAsync(d);
+    }
+
+    /// <summary>The partner's webhook for a partner delivery, otherwise the customer's own.</summary>
+    private static async Task<(string? Url, string? Secret, string Recipient)> TargetAsync(ICompassStore store, WebhookDelivery d)
+    {
+        if (d.PartnerId is { } partnerId)
+            return await store.GetPartnerAsync(partnerId) is { } p ? (p.WebhookUrl, p.WebhookSecret, partnerId) : (null, null, partnerId);
+        return d.CustomerId is { } customerId && await store.GetCustomerAsync(customerId) is { } c
+            ? (c.WebhookUrl, c.WebhookSecret, customerId)
+            : (null, null, d.CustomerId ?? "");
     }
 
     private static async Task MarkInboundDeliveredAsync(ICompassStore store, WebhookDelivery d)

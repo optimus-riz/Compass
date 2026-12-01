@@ -11,16 +11,18 @@ namespace Compass.Api.Storage;
 /// </summary>
 public sealed class JsonFileStore : ICompassStore
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    /// <summary>The JSON format of the data files (also used by the SQL Server import).</summary>
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() }
     };
 
     private readonly string _dir;
-    private readonly string _docDir;
+    private readonly DocumentFiles _documents;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, Customer> _customers;
+    private readonly Dictionary<string, Partner> _partners;
     private readonly Dictionary<string, OutboundMessage> _outbound;
     private readonly Dictionary<string, InboundMessage> _inbound;
     private readonly Dictionary<string, WebhookDelivery> _webhooks;
@@ -28,9 +30,9 @@ public sealed class JsonFileStore : ICompassStore
     public JsonFileStore(IOptions<CompassOptions> options)
     {
         _dir = Path.GetFullPath(options.Value.DataDirectory);
-        _docDir = Path.Combine(_dir, "documents");
-        Directory.CreateDirectory(_docDir);
+        _documents = new DocumentFiles(_dir);
         _customers = Load<Customer>("customers.json", c => c.Id);
+        _partners = Load<Partner>("partners.json", p => p.Id);
         _outbound = Load<OutboundMessage>("outbound.json", m => m.Id);
         _inbound = Load<InboundMessage>("inbound.json", m => m.Id);
         _webhooks = Load<WebhookDelivery>("webhooks.json", w => w.Id);
@@ -79,14 +81,29 @@ public sealed class JsonFileStore : ICompassStore
         Read(() => _customers.Values.FirstOrDefault(c => string.Equals(c.ParticipantId, participantId, StringComparison.OrdinalIgnoreCase))
             is { } c ? Clone(c) : null);
 
-    public Task<IReadOnlyList<Customer>> ListCustomersAsync() =>
-        Read<IReadOnlyList<Customer>>(() => _customers.Values.OrderBy(c => c.CreatedAt).Select(Clone).ToList());
+    public Task<IReadOnlyList<Customer>> ListCustomersAsync(string? partnerId = null) =>
+        Read<IReadOnlyList<Customer>>(() => _customers.Values
+            .Where(c => partnerId is null || c.PartnerId == partnerId)
+            .OrderBy(c => c.CreatedAt).Select(Clone).ToList());
 
     public Task SaveCustomerAsync(Customer customer) =>
         Write(() => { _customers[customer.Id] = Clone(customer); Persist("customers.json", _customers); });
 
     public Task DeleteCustomerAsync(string id) =>
         Write(() => { if (_customers.Remove(id)) Persist("customers.json", _customers); });
+
+    // ---- Partners ----
+    public Task<Partner?> GetPartnerAsync(string id) =>
+        Read(() => _partners.TryGetValue(id, out var p) ? Clone(p) : null);
+
+    public Task<Partner?> FindPartnerByApiKeyHashAsync(string apiKeyHash) =>
+        Read(() => _partners.Values.FirstOrDefault(p => p.ApiKeyHash == apiKeyHash) is { } p ? Clone(p) : null);
+
+    public Task<IReadOnlyList<Partner>> ListPartnersAsync() =>
+        Read<IReadOnlyList<Partner>>(() => _partners.Values.OrderBy(p => p.CreatedAt).Select(Clone).ToList());
+
+    public Task SavePartnerAsync(Partner partner) =>
+        Write(() => { _partners[partner.Id] = Clone(partner); Persist("partners.json", _partners); });
 
     // ---- Outbound ----
     public Task<OutboundMessage?> GetOutboundAsync(string id) =>
@@ -136,7 +153,12 @@ public sealed class JsonFileStore : ICompassStore
 
     public Task<IReadOnlyList<WebhookDelivery>> ListWebhooksAsync(string customerId, int limit) =>
         Read<IReadOnlyList<WebhookDelivery>>(() => _webhooks.Values
-            .Where(w => w.CustomerId == customerId)
+            .Where(w => w.CustomerId == customerId && w.PartnerId == null)
+            .OrderByDescending(w => w.CreatedAt).Take(limit).Select(Clone).ToList());
+
+    public Task<IReadOnlyList<WebhookDelivery>> ListPartnerWebhooksAsync(string partnerId, int limit) =>
+        Read<IReadOnlyList<WebhookDelivery>>(() => _webhooks.Values
+            .Where(w => w.PartnerId == partnerId)
             .OrderByDescending(w => w.CreatedAt).Take(limit).Select(Clone).ToList());
 
     public Task<WebhookDelivery?> GetWebhookAsync(string id) =>
@@ -146,19 +168,7 @@ public sealed class JsonFileStore : ICompassStore
         Write(() => { _webhooks[delivery.Id] = Clone(delivery); Persist("webhooks.json", _webhooks); });
 
     // ---- Documents ----
-    public async Task SaveDocumentAsync(string key, byte[] content) =>
-        await File.WriteAllBytesAsync(DocPath(key), content);
+    public Task SaveDocumentAsync(string key, byte[] content) => _documents.SaveAsync(key, content);
 
-    public async Task<byte[]?> ReadDocumentAsync(string key)
-    {
-        var path = DocPath(key);
-        return File.Exists(path) ? await File.ReadAllBytesAsync(path) : null;
-    }
-
-    private string DocPath(string key)
-    {
-        if (key.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || key.Contains(".."))
-            throw new ArgumentException("Invalid document key.", nameof(key));
-        return Path.Combine(_docDir, key);
-    }
+    public Task<byte[]?> ReadDocumentAsync(string key) => _documents.ReadAsync(key);
 }
