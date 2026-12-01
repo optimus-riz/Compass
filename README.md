@@ -10,6 +10,8 @@ A REST API (C#/.NET 8) for sending and receiving e-invoices over the **DBNAllian
   which of your customers each document is for and converts invoices back to the same JSON. It then
   pushes them to that customer's own webhook, with a signature. A pull inbox is also available.
 
+**API docs (live):** https://openinvoice.optimusways.com/scalar (DBNAlliance Test network)
+
 ---
 
 ## 1. How DBNAlliance works (and what it needs from you)
@@ -48,7 +50,7 @@ one has a DBNAlliance Participant ID, an API key and a webhook URL.
 
 ---
 
-## 2. Quick start (no network needed)
+## 2. Quick start (on your own computer, no network needed)
 
 In **Loopback** mode, documents addressed to customers of the same Compass instance are delivered
 internally. This lets you try the full send → receive → webhook → acknowledgement flow without
@@ -67,7 +69,8 @@ dotnet run --project tests/Compass.SelfTests      # spec and storage checks (SML
 > `COMPASS_TEST_SQL` to a connection string without a database, for example
 > `Server=.;Trusted_Connection=True;TrustServerCertificate=True` (the tests create and drop their own database).
 
-> **API reference:** open `http://localhost:5080/scalar` (see *API reference page* in section 3). It comes
+> **API reference:** when running on your own computer, open `http://localhost:5080/scalar`; the live
+> server's is at https://openinvoice.optimusways.com/scalar (see *API reference page* in section 3). It comes
 > from Swashbuckle and Scalar. To build without them, add `-p:CompassOpenApi=false`.
 > `Microsoft.Bcl.Cryptography` is always required, so restoring packages needs NuGet access either way.
 
@@ -343,7 +346,7 @@ audit log; they have their own history in the outbound and inbound lists.
 
 ```bash
 # Everything about one customer, newest first
-curl -H "X-Admin-Key: dev-admin-key-change-me" "http://localhost:5080/api/v1/admin/audit?targetId=cus_…"
+curl -H "X-Admin-Key: <admin key>" "https://<your-server>/api/v1/admin/audit?targetId=cus_…"
 # Filters: targetType, targetId, action, actorId, from, to (ISO dates), limit (max 1000)
 # Next page: beforeId=<the last id you received>
 ```
