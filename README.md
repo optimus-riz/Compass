@@ -10,7 +10,7 @@ A REST API (C#/.NET 8) for sending and receiving e-invoices over the **DBNAllian
   which of your customers each document is for and converts invoices back to the same JSON. It then
   pushes them to that customer's own webhook, with a signature. A pull inbox is also available.
 
-**API docs (live):** https://openinvoice.optimusways.com/scalar (DBNAlliance Test network)
+**API docs (live):** https://openinvoice.optimusways.com/docs (DBNAlliance Test network)
 
 ---
 
@@ -69,8 +69,8 @@ dotnet run --project tests/Compass.SelfTests      # spec and storage checks (SML
 > `COMPASS_TEST_SQL` to a connection string without a database, for example
 > `Server=.;Trusted_Connection=True;TrustServerCertificate=True` (the tests create and drop their own database).
 
-> **API reference:** when running on your own computer, open `http://localhost:5080/scalar`; the live
-> server's is at https://openinvoice.optimusways.com/scalar (see *API reference page* in section 3). It comes
+> **API reference:** when running on your own computer, open `http://localhost:5080/docs`; the live
+> server's is at https://openinvoice.optimusways.com/docs (see *API reference page* in section 3). It comes
 > from Swashbuckle and Scalar. To build without them, add `-p:CompassOpenApi=false`.
 > `Microsoft.Bcl.Cryptography` is always required, so restoring packages needs NuGet access either way.
 
@@ -101,7 +101,7 @@ curl localhost:5080/dev/webhook-sink
 
 ## 3. The API
 
-Every call except `/health`, `/` and the API reference (`/scalar`, `/openapi/…`) needs one of these headers:
+Every call except `/health`, `/` and the API reference (`/docs`, `/openapi/…`) needs one of these headers:
 
 | Caller | Header | Can use |
 |---|---|---|
@@ -112,7 +112,7 @@ Every call except `/health`, `/` and the API reference (`/scalar`, `/openapi/…
 
 ### API reference page
 
-`/scalar` is an interactive reference of the API, generated from the code: every endpoint, what it
+`/docs` is an interactive reference of the API, generated from the code: every endpoint, what it
 accepts and returns, and a **Test Request** button. To try a request, open *Authentication* on the page,
 enter a key, and send. It has two documents:
 

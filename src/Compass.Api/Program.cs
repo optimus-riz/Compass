@@ -121,7 +121,7 @@ builder.Services.AddControllers()
 builder.Services.AddProblemDetails();
 builder.Services.AddHealthChecks();
 #if COMPASS_OPENAPI
-// API reference at /scalar. The full document (admin + gateway endpoints) exists only in Development.
+// API reference at /docs (/scalar redirects there). The full document (admin + gateway endpoints) exists only in Development.
 builder.Services.AddCompassApiDocs(includeFull: builder.Environment.IsDevelopment());
 #endif
 
@@ -152,7 +152,7 @@ app.MapGet("/", (IOptions<CompassOptions> o, IAccessPointTransport t) => Results
     smlZone = o.Value.SmlZone,
     transport = t.Name,
 #if COMPASS_OPENAPI
-    docs = "/scalar",
+    docs = ApiDocs.PagePath,
     openApi = "/openapi/v1.json"
 #else
     docs = (string?)null

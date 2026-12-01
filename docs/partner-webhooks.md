@@ -28,7 +28,7 @@ Merchant clicks "Send" in the partner app
 ## Setting it up (once)
 
 The full reference of the partner and customer API, with a *Test Request* button, is on the Compass
-server at `/scalar`.
+server at `/docs`.
 
 All calls use the partner key (`X-Partner-Key`).
 

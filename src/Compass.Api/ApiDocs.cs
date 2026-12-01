@@ -13,7 +13,8 @@ using Swashbuckle.AspNetCore.SwaggerGen;
 namespace Compass.Api;
 
 /// <summary>
-/// API reference: OpenAPI documents (Swashbuckle) and the Scalar page that shows them at /scalar.
+/// API reference: OpenAPI documents (Swashbuckle) and the Scalar page that shows them at /docs
+/// (/scalar, its old address, redirects there).
 /// <list type="bullet">
 /// <item><c>v1</c> (/openapi/v1.json), served everywhere: what customers and partners use (sending, inbox,
 /// their own account and webhook, the partner API, lookup).</item>
@@ -25,6 +26,9 @@ internal static class ApiDocs
 {
     public const string Public = "v1";
     public const string Full = "full";
+
+    /// <summary>Address of the API reference page.</summary>
+    public const string PagePath = "/docs";
 
     /// <summary>Controllers in the public document; everything else is only in the full one.</summary>
     private static readonly HashSet<Type> PublicControllers =
@@ -112,7 +116,7 @@ internal static class ApiDocs
     public static void MapCompassApiDocs(this WebApplication app, bool includeFull)
     {
         app.UseSwagger(o => o.RouteTemplate = "openapi/{documentName}.json"); // /openapi/v1.json (+ /openapi/full.json)
-        app.MapScalarApiReference("/scalar", o =>
+        app.MapScalarApiReference(PagePath, o =>
         {
             o.WithTitle("Compass API")
              .WithOpenApiRoutePattern("/openapi/{documentName}.json")
@@ -122,6 +126,10 @@ internal static class ApiDocs
             // (its Share / Generate SDK / Deploy buttons work through scalar.com).
             o.DisableAgent().DisableMcp().DisableTelemetry().HideDeveloperTools();
         }).AllowAnonymous();
+
+        // The page used to be at /scalar: keep old links and bookmarks working.
+        app.MapGet("/scalar/{**rest}", (string? rest) => Results.Redirect($"{PagePath}/{rest}", permanent: true))
+           .AllowAnonymous().ExcludeFromDescription();
     }
 
     private static Type? Controller(ApiDescription api) =>
